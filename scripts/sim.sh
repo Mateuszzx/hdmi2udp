@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Run one or all self-checking testbenches with Vivado xsim.
+#   scripts/sim.sh                 # all unit testbenches
+#   scripts/sim.sh tb_timing_meter # just one
+#   scripts/sim.sh tb_top          # full chain incl. Digilent dvi2rgb/rgb2dvi (slow)
+#   GUI=1 scripts/sim.sh tb_top    # open waveform GUI instead of batch run
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+VIVADO_BIN="${VIVADO_BIN:-$HOME/Xilinx/2026.2/Vivado/bin}"
+export PATH="$VIVADO_BIN:$PATH"
+
+DIGI="$ROOT/ip/vivado-library/ip"
+RTL=(
+  "$ROOT/rtl/sync_bit.v" "$ROOT/rtl/reset_sync.v" "$ROOT/rtl/heartbeat.v"
+  "$ROOT/rtl/bin2bcd.v" "$ROOT/rtl/cdc_bus_handshake.v" "$ROOT/rtl/seven_seg_mux.v"
+  "$ROOT/rtl/video_timing_gen.v" "$ROOT/rtl/timing_meter.v" "$ROOT/rtl/hdmi_monitor.v"
+)
+
+UNIT_TBS=(tb_bin2bcd tb_cdc_bus_handshake tb_timing_meter tb_hdmi_monitor)
+TBS=("$@"); [ ${#TBS[@]} -eq 0 ] && TBS=("${UNIT_TBS[@]}")
+
+fail=0
+for tb in "${TBS[@]}"; do
+  work="$ROOT/sim_build/$tb"; rm -rf "$work"; mkdir -p "$work"; cd "$work"
+  echo "=== $tb ==="
+  {
+  if [ "$tb" = tb_top ]; then
+    # Digilent cores (VHDL). Shared helper files are identical in both cores.
+    # SIM-ONLY patch: the blank-detection timeout is 50 ms per IDELAY tap, so
+    # every wrong bitslip phase costs ~1 s of simulated time. Shorten it to
+    # 1000 RefClk cycles (5 us, longer than one tb_top line). The Digilent
+    # source itself (and therefore synthesis) is untouched.
+    sed 's/constant kTimeoutEnd : natural := kTimeoutMs \* 1000 \* kRefClkFrqMHz;/constant kTimeoutEnd : natural := 1000; -- SIM PATCH (tb_top)/' \
+      "$DIGI"/dvi2rgb/src/TMDS_Decoder.vhd > TMDS_Decoder_sim.vhd
+    grep -q "SIM PATCH" TMDS_Decoder_sim.vhd || { echo "TMDS_Decoder sim patch did not apply"; exit 1; }
+    # SIM-ONLY patch: ChannelBond's FIFO pointers (natural range 0..31) rely on
+    # silent wrap-around, which synthesis does but a VHDL simulator flags as a
+    # fatal range error. Make the wrap explicit.
+    sed -e 's/pWrA <= pWrA + 1;/pWrA <= (pWrA + 1) mod kFIFO_Depth; -- SIM PATCH/' \
+        -e 's/pRdA <= pRdA + 1;/pRdA <= (pRdA + 1) mod kFIFO_Depth; -- SIM PATCH/' \
+      "$DIGI"/dvi2rgb/src/ChannelBond.vhd > ChannelBond_sim.vhd
+    [ "$(grep -c 'SIM PATCH' ChannelBond_sim.vhd)" = 2 ] || { echo "ChannelBond sim patch did not apply"; exit 1; }
+    xvhdl -nolog --2008 \
+      "$DIGI"/dvi2rgb/src/DVI_Constants.vhd "$DIGI"/dvi2rgb/src/SyncAsync.vhd \
+      "$DIGI"/dvi2rgb/src/SyncAsyncReset.vhd "$DIGI"/dvi2rgb/src/SyncBase.vhd \
+      "$DIGI"/dvi2rgb/src/GlitchFilter.vhd "$DIGI"/dvi2rgb/src/ResyncToBUFG.vhd \
+      "$DIGI"/dvi2rgb/src/TWI_SlaveCtl.vhd "$DIGI"/dvi2rgb/src/EEPROM_8b.vhd \
+      "$DIGI"/dvi2rgb/src/InputSERDES.vhd "$DIGI"/dvi2rgb/src/PhaseAlign.vhd \
+      ChannelBond_sim.vhd TMDS_Decoder_sim.vhd \
+      "$DIGI"/dvi2rgb/src/TMDS_Clocking.vhd "$DIGI"/dvi2rgb/src/dvi2rgb.vhd \
+      "$DIGI"/rgb2dvi/src/ClockGen.vhd "$DIGI"/rgb2dvi/src/TMDS_Encoder.vhd \
+      "$DIGI"/rgb2dvi/src/OutputSERDES.vhd "$DIGI"/rgb2dvi/src/rgb2dvi.vhd > xvhdl.log
+    cp "$DIGI"/dvi2rgb/src/dgl_720p_cea.data .
+    xvlog -nolog "${RTL[@]}" "$ROOT/rtl/clk_gen.v" "$ROOT/rtl/hdmi2udp_top.v" \
+      "$ROOT/sim/$tb.v" "$VIVADO_BIN/../data/verilog/src/glbl.v" > xvlog.log
+    xelab -nolog -debug typical -L unisims_ver -L unisim -L secureip \
+      "$tb" glbl -s "${tb}_snap" > xelab.log
+  else
+    xvlog -nolog "${RTL[@]}" "$ROOT/sim/$tb.v" > xvlog.log
+    xelab -nolog -debug typical "$tb" -s "${tb}_snap" > xelab.log
+  fi
+  } || { echo "BUILD FAILED for $tb:"; grep -hE '^(ERROR|CRITICAL)' ./*.log | head -20; fail=1; continue; }
+  if [ "${GUI:-0}" = 1 ]; then
+    xsim -nolog "${tb}_snap" -gui
+  else
+    xsim -nolog "${tb}_snap" -R | tee xsim.log | grep -vE '^(INFO|Time resolution|source |# run|# exit)' || true
+    grep -q "TEST PASSED" xsim.log || fail=1
+  fi
+done
+[ $fail -eq 0 ] && echo "ALL PASSED" || { echo "SOME TESTS FAILED"; exit 1; }

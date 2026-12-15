@@ -1,0 +1,63 @@
+# -----------------------------------------------------------------------------
+# Add milestone-1 sources to the already-open Vivado project (hdmi2udp.xpr).
+# In the Vivado Tcl console:   source <repo>/scripts/add_sources.tcl
+# Safe to re-run (skips files that are already in the project).
+# -----------------------------------------------------------------------------
+set root [file normalize [file join [file dirname [info script]] ..]]
+set digi [file join $root ip vivado-library ip]
+
+proc add_if_missing {fileset files} {
+    foreach f $files {
+        if {[llength [get_files -quiet -of_objects [get_filesets $fileset] $f]] == 0} {
+            add_files -norecurse -fileset $fileset $f
+        }
+    }
+}
+
+# ---- clean-up of things a GUI "add directory" pulls in ----
+# Digilent's internal debug ILAs (unused: kDebug = false)
+foreach f [get_files -quiet {*ila_pixclk.xci *ila_refclk.xci}] { remove_files $f }
+# rgb2dvi ships byte-identical copies of these three helpers; keep dvi2rgb's only
+foreach n {DVI_Constants SyncAsync SyncAsyncReset} {
+    foreach f [get_files -quiet -of_objects [get_filesets sources_1] */rgb2dvi/src/$n.vhd] {
+        remove_files $f
+    }
+}
+
+# ---- design sources ----
+add_if_missing sources_1 [glob [file join $root rtl *.v]]
+
+set vhd {}
+foreach f {DVI_Constants SyncAsync SyncAsyncReset SyncBase GlitchFilter ResyncToBUFG
+           TWI_SlaveCtl EEPROM_8b InputSERDES PhaseAlign ChannelBond TMDS_Decoder
+           TMDS_Clocking dvi2rgb} {
+    lappend vhd [file join $digi dvi2rgb src $f.vhd]
+}
+foreach f {ClockGen TMDS_Encoder OutputSERDES rgb2dvi} {
+    lappend vhd [file join $digi rgb2dvi src $f.vhd]
+}
+add_if_missing sources_1 $vhd
+
+set_property top hdmi2udp_top [get_filesets sources_1]
+# EDID file: absolute path, because synthesis runs inside .runs/synth_1
+set edid [file join $digi dvi2rgb src dgl_720p_cea.data]
+set_property generic "EDID_FILE=\"$edid\"" [get_filesets sources_1]
+
+# ---- constraints ----
+add_if_missing constrs_1 [list [file join $root constraints mimas_a7_m1.xdc] \
+                               [file join $digi dvi2rgb src dvi2rgb.xdc] \
+                               [file join $digi rgb2dvi src rgb2dvi.xdc]]
+set_property SCOPED_TO_REF dvi2rgb [get_files dvi2rgb.xdc]
+set_property SCOPED_TO_REF rgb2dvi [get_files rgb2dvi.xdc]
+set_property target_constrs_file [get_files mimas_a7_m1.xdc] [get_filesets constrs_1]
+# Numato's full board XDC uses different port names: keep it for reference only
+foreach f [get_files -quiet -of_objects [get_filesets constrs_1] *MimasA7.xdc] {
+    set_property is_enabled false $f
+}
+
+# ---- simulation sources ----
+add_if_missing sim_1 [glob [file join $root sim *.v]]
+set_property top tb_hdmi_monitor [get_filesets sim_1]
+set_property -name {xsim.simulate.runtime} -value {all} -objects [get_filesets sim_1]
+
+puts "hdmi2udp: sources added. Top = hdmi2udp_top, sim top = tb_hdmi_monitor."
