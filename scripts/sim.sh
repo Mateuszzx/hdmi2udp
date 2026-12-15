@@ -13,10 +13,11 @@ DIGI="$ROOT/ip/vivado-library/ip"
 RTL=(
   "$ROOT/rtl/sync_bit.v" "$ROOT/rtl/reset_sync.v" "$ROOT/rtl/heartbeat.v"
   "$ROOT/rtl/bin2bcd.v" "$ROOT/rtl/cdc_bus_handshake.v" "$ROOT/rtl/seven_seg_mux.v"
-  "$ROOT/rtl/video_timing_gen.v" "$ROOT/rtl/timing_meter.v" "$ROOT/rtl/hdmi_monitor.v"
+  "$ROOT/rtl/video_timing_gen.v" "$ROOT/rtl/timing_meter.v" "$ROOT/rtl/tmds_symbol_check.v"
+  "$ROOT/rtl/tmds_link_diag.v" "$ROOT/rtl/hdmi_monitor.v"
 )
 
-UNIT_TBS=(tb_bin2bcd tb_cdc_bus_handshake tb_timing_meter tb_hdmi_monitor)
+UNIT_TBS=(tb_bin2bcd tb_cdc_bus_handshake tb_timing_meter tb_tmds_link_diag tb_hdmi_monitor)
 TBS=("$@"); [ ${#TBS[@]} -eq 0 ] && TBS=("${UNIT_TBS[@]}")
 
 fail=0
@@ -26,12 +27,13 @@ for tb in "${TBS[@]}"; do
   {
   if [ "$tb" = tb_top ]; then
     # Digilent cores (VHDL). Shared helper files are identical in both cores.
+    # dvi2rgb.vhd / TMDS_Decoder.vhd come from rtl/vendor/ (debug-port patch).
     # SIM-ONLY patch: the blank-detection timeout is 50 ms per IDELAY tap, so
     # every wrong bitslip phase costs ~1 s of simulated time. Shorten it to
     # 1000 RefClk cycles (5 us, longer than one tb_top line). The Digilent
     # source itself (and therefore synthesis) is untouched.
     sed 's/constant kTimeoutEnd : natural := kTimeoutMs \* 1000 \* kRefClkFrqMHz;/constant kTimeoutEnd : natural := 1000; -- SIM PATCH (tb_top)/' \
-      "$DIGI"/dvi2rgb/src/TMDS_Decoder.vhd > TMDS_Decoder_sim.vhd
+      "$ROOT"/rtl/vendor/TMDS_Decoder.vhd > TMDS_Decoder_sim.vhd
     grep -q "SIM PATCH" TMDS_Decoder_sim.vhd || { echo "TMDS_Decoder sim patch did not apply"; exit 1; }
     # SIM-ONLY patch: ChannelBond's FIFO pointers (natural range 0..31) rely on
     # silent wrap-around, which synthesis does but a VHDL simulator flags as a
@@ -47,7 +49,7 @@ for tb in "${TBS[@]}"; do
       "$DIGI"/dvi2rgb/src/TWI_SlaveCtl.vhd "$DIGI"/dvi2rgb/src/EEPROM_8b.vhd \
       "$DIGI"/dvi2rgb/src/InputSERDES.vhd "$DIGI"/dvi2rgb/src/PhaseAlign.vhd \
       ChannelBond_sim.vhd TMDS_Decoder_sim.vhd \
-      "$DIGI"/dvi2rgb/src/TMDS_Clocking.vhd "$DIGI"/dvi2rgb/src/dvi2rgb.vhd \
+      "$ROOT"/rtl/vendor/TMDS_Clocking.vhd "$ROOT"/rtl/vendor/dvi2rgb.vhd \
       "$DIGI"/rgb2dvi/src/ClockGen.vhd "$DIGI"/rgb2dvi/src/TMDS_Encoder.vhd \
       "$DIGI"/rgb2dvi/src/OutputSERDES.vhd "$DIGI"/rgb2dvi/src/rgb2dvi.vhd > xvhdl.log
     cp "$DIGI"/dvi2rgb/src/dgl_720p_cea.data .

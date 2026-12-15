@@ -21,6 +21,18 @@ module tb_hdmi_monitor;
 
     reg sys_rst = 1, pix_rst = 1, gen_rst = 1, pix_locked = 0;
     reg [2:0] sel = 0;
+    reg       page = 0, show_raw = 0;
+
+    // TMDS symbol source for the link diagnostics: channels 0 and 2 always
+    // send a control token, channel 1 sends an invalid symbol (balanced q_m
+    // with the wrong bit 9) every 1000th pixel clock -> exactly 25 per 1 ms.
+    localparam [9:0] TKN = 10'b1101010100, BAD = 10'b1111110000;
+    integer   bad_div = 0;
+    reg [9:0] sym1 = TKN;
+    always @(posedge pix_clk) begin
+        bad_div <= (bad_div == 999) ? 0 : bad_div + 1;
+        sym1    <= (bad_div == 0) ? BAD : TKN;
+    end
 
     wire de, hs, vs;
     video_timing_gen #(
@@ -32,7 +44,7 @@ module tb_hdmi_monitor;
     wire [7:0]  seg;
     wire [3:0]  seg_en;
     wire        st_locked, st_present, st_saw_vsync, st_timing_ok;
-    wire [115:0] pix_meas;
+    wire [229:0] pix_meas;
 
     hdmi_monitor #(
         .SYS_HZ(100_000_000),
@@ -45,12 +57,15 @@ module tb_hdmi_monitor;
         .EXP_H_ACTIVE(HA), .EXP_V_ACTIVE(VA),
         .EXP_H_TOTAL(HA+HFP+HS+HBP), .EXP_V_TOTAL(VA+VFP+VS+VBP)
     ) dut (
-        .sys_clk(sys_clk), .sys_rst(sys_rst), .sel(sel), .show_raw(1'b0), .pix_locked(pix_locked),
+        .sys_clk(sys_clk), .sys_rst(sys_rst), .sel(sel), .page(page), .show_raw(show_raw), .pix_locked(pix_locked),
         .seg(seg), .seg_en(seg_en),
         .st_locked(st_locked), .st_present(st_present),
         .st_saw_vsync(st_saw_vsync), .st_timing_ok(st_timing_ok),
         .pix_clk(pix_clk), .pix_rst(pix_rst),
-        .vid_de(de), .vid_hs(hs), .vid_vs(vs), .pix_meas(pix_meas)
+        .vid_de(de), .vid_hs(hs), .vid_vs(vs),
+        .tmds_sym({TKN, sym1, TKN}), .tmds_vld(3'b111),
+        .eye_size({5'd14, 5'd13, 5'd12}), .align_err(3'b010),
+        .pix_meas(pix_meas)
     );
 
     // ---------------- 7-segment decoder (active-low seg / enables) ---------
@@ -149,6 +164,22 @@ module tb_hdmi_monitor;
         sel = 6; expect_display("  24", "  24", "sel6 h_sync");
         sel = 7; expect_display("   0", "   0", "sel7 link errors");
 
+        $display("-- diagnostics page");
+        page = 1;
+        sel = 0; expect_display("   0", "   0", "diag0 sym err ch0");
+        sel = 1; expect_display("  25", "  25", "diag1 sym err ch1");
+        sel = 2; expect_display("   0", "   0", "diag2 sym err ch2");
+        show_raw = 1;
+        sel = 1; expect_display("  25", "  25", "diag1 strict ch1");
+        sel = 2; expect_display("   0", "   0", "diag2 strict ch2");
+        show_raw = 0;
+        sel = 3; expect_display("  12", "  12", "diag3 eye ch0");
+        sel = 4; expect_display("  13", "  13", "diag4 eye ch1");
+        sel = 5; expect_display("  14", "  14", "diag5 eye ch2");
+        sel = 6; expect_display("  10", "  10", "diag6 align err");
+        sel = 7; expect_display("   0", "   0", "diag7 lock losses");
+        page = 0;
+
         $display("-- lock lost");
         pix_locked = 0;
         sel = 1; expect_display("----", "----", "sel1 unlocked");
@@ -159,6 +190,8 @@ module tb_hdmi_monitor;
         pix_locked = 1;
         wait (st_present === 1'b1);
         expect_display(" 160", " 160", "sel1 relocked");
+        page = 1; sel = 7; expect_display("   1", "   1", "diag7 lock losses");
+        page = 0; sel = 1;
         pix_run = 0;
         sel = 5; expect_display("----", "----", "sel5 clock stopped");
         expect_flag(st_present, 1'b0, "st_present");

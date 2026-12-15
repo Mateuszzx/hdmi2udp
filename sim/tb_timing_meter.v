@@ -33,19 +33,32 @@ module meter_harness #(
     always #(FPS_GATE_NS)  gf = ~gf;
     always #(PCLK_GATE_NS) gp = ~gp;
 
-    wire de_gen, hs, vs;
+    wire de_gen, hs_gen, vs_gen;
+    reg  sglitch = 1'b0;
+    wire hs = hs_gen ^ sglitch;   // one-pixel HSync / VSync flips
+    wire vs = vs_gen ^ sglitch;
     // TMDS bit-error model: a corrupted control token makes dvi2rgb report a
     // one-pixel DE pulse. Inject it 5 pixels into the HSync pulse.
     reg  glitch_en = 1'b0;
     integer glitches_left = 0;
     integer hs_run = 0;
     reg  glitch = 1'b0;
+    reg  line_glitched = 1'b0;
+    reg  had_de = 1'b0;    // only glitch lines that carry active video
     always @(posedge clk) begin
-        hs_run <= (hs == H_POL) ? hs_run + 1 : 0;
-        glitch <= 1'b0;
-        if (glitch_en && glitches_left > 0 && hs == H_POL && hs_run == 5) begin
+        hs_run <= (hs_gen == H_POL) ? hs_run + 1 : 0;
+        if (de_gen)       had_de <= 1'b1;
+        else if (hs_run == 6) had_de <= 1'b0;
+        glitch  <= 1'b0;
+        sglitch <= 1'b0;
+        if (glitch_en && glitches_left > 0 && had_de && hs_gen == H_POL && hs_run == 5) begin
             glitch        <= 1'b1;
+            line_glitched <= 1'b1;
             glitches_left <= glitches_left - 1;
+        end
+        if (line_glitched && hs_gen == H_POL && hs_run == 8) begin
+            sglitch       <= 1'b1;
+            line_glitched <= 1'b0;
         end
     end
     wire de = de_gen | glitch;
@@ -55,7 +68,7 @@ module meter_harness #(
         .V_ACTIVE(V_ACTIVE), .V_FP(V_FP), .V_SYNC(V_SYNC), .V_BP(V_BP),
         .H_POL(H_POL), .V_POL(V_POL)
     ) u_gen (
-        .clk(clk), .rst(gen_rst), .de(de_gen), .hs(hs), .vs(vs),
+        .clk(clk), .rst(gen_rst), .de(de_gen), .hs(hs_gen), .vs(vs_gen),
         .x_o(), .y_o(), .rgb()
     );
 
@@ -121,8 +134,8 @@ module meter_harness #(
         check("pclk_cnt", pclk_cnt, $rtoi(pclk_exp) - 2, $rtoi(pclk_exp) + 2);
         check("err_cnt(clean)", err_cnt, 0, 0);
 
-        // --- 10 one-pixel DE glitches inside HSync (TMDS bit errors) ---
-        // must NOT drop 'present' or flip the polarity; each glitch = 2 errors
+        // --- TMDS bit-error model on 10 lines: one-pixel DE pulse, HSync dip
+        // and VSync flip in each. Timing must stay exact; each = 1 error.
         @(posedge gf or negedge gf);
         glitches_left = 10;
         glitch_en     = 1'b1;
@@ -132,7 +145,12 @@ module meter_harness #(
         repeat (10) @(posedge clk);
         check("present(glitch)", present, 1, 1);
         check("hs_pol(glitch)",  hs_pol, H_POL, H_POL);
-        check("err_cnt(glitch)", err_cnt, 19, 21);
+        check("vs_pol(glitch)",  vs_pol, V_POL, V_POL);
+        check("err_cnt(glitch)", err_cnt, 30, 30);
+        check("fps(glitch)",     fps, $rtoi(fps_exp), $rtoi(fps_exp + 0.999999));
+        check("h_total(glitch)", h_total,  H_TOTAL,  H_TOTAL);
+        check("v_active(glitch)",v_active, V_ACTIVE, V_ACTIVE);
+        check("v_total(glitch)", v_total,  V_TOTAL,  V_TOTAL);
         @(posedge gf or negedge gf);
         repeat (10) @(posedge clk);
         check("err_cnt(after)",  err_cnt, 0, 0);

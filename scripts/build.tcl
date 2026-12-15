@@ -14,10 +14,12 @@ set_part xc7a50tfgg484-1
 
 read_verilog [glob [file join $root rtl *.v]]
 foreach f {DVI_Constants SyncAsync SyncAsyncReset SyncBase GlitchFilter ResyncToBUFG
-           TWI_SlaveCtl EEPROM_8b InputSERDES PhaseAlign ChannelBond TMDS_Decoder
-           TMDS_Clocking dvi2rgb} {
+           TWI_SlaveCtl EEPROM_8b InputSERDES PhaseAlign ChannelBond} {
     read_vhdl [file join $digi dvi2rgb src $f.vhd]
 }
+# patched copies (extra debug ports for the link diagnostics), same entity names
+read_vhdl [list [file join $root rtl vendor TMDS_Decoder.vhd] [file join $root rtl vendor TMDS_Clocking.vhd] \
+                [file join $root rtl vendor dvi2rgb.vhd]]
 foreach f {ClockGen TMDS_Encoder OutputSERDES rgb2dvi} {
     read_vhdl [file join $digi rgb2dvi src $f.vhd]
 }

@@ -54,7 +54,7 @@ module tb_top;
 
     // ---------------- DUT ----------------
     reg        btn = 1;
-    reg  [7:0] dip = 8'd5;              // show pixel clock
+    reg  [7:0] dip = ~8'd5;             // ON = 0 on the board: setting 5, no pattern
     wire [7:0] led, seg;
     wire [3:0] seg_en;
     wire       scl, sda, hpd;
@@ -122,6 +122,15 @@ module tb_top;
         end
     end
 
+    // per-channel TMDS symbol checker (patched dvi2rgb debug ports): a clean
+    // simulated link must give 0 invalid symbols on every channel
+    integer sym_seen = 0, sym_bad = 0;
+    always @(posedge u_top.PixelClk) if (check_en) begin
+        if (u_top.u_monitor.u_diag.vld_q == 3'b111) sym_seen = sym_seen + 1;
+        if (u_top.u_monitor.u_diag.link_bad_q   != 3'b000 ||
+            u_top.u_monitor.u_diag.strict_bad_q != 3'b000) sym_bad = sym_bad + 1;
+    end
+
     // HDMI OUT activity
     integer out_clk_edges = 0;
     always @(posedge out_clk_p) out_clk_edges = out_clk_edges + 1;
@@ -177,6 +186,8 @@ module tb_top;
         check_en = 0;
         $display("   %0d lines, %0d pixels checked, %0d bad", lines_checked, px_checked, px_bad);
         expect_true(px_bad == 0 && lines_checked == 2 * VA, "received pixels == colour bars");
+        $display("   %0d aligned symbol slots, %0d with an invalid symbol", sym_seen, sym_bad);
+        expect_true(sym_seen > 1000 && sym_bad == 0, "0 invalid TMDS symbols (all channels)");
         expect_true(out_clk_edges > 1000, "HDMI OUT TMDS clock running");
 
         if (errors == 0) $display("TEST PASSED: tb_top");

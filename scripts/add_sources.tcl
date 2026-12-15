@@ -24,15 +24,25 @@ foreach n {DVI_Constants SyncAsync SyncAsyncReset} {
     }
 }
 
+# the original Digilent dvi2rgb.vhd / TMDS_Decoder.vhd / TMDS_Clocking.vhd would clash with the
+# patched copies in rtl/vendor/ (same entity names)
+foreach n {dvi2rgb TMDS_Decoder TMDS_Clocking} {
+    foreach f [get_files -quiet -of_objects [get_filesets sources_1] */dvi2rgb/src/$n.vhd] {
+        remove_files $f
+    }
+}
+
 # ---- design sources ----
 add_if_missing sources_1 [glob [file join $root rtl *.v]]
 
 set vhd {}
 foreach f {DVI_Constants SyncAsync SyncAsyncReset SyncBase GlitchFilter ResyncToBUFG
-           TWI_SlaveCtl EEPROM_8b InputSERDES PhaseAlign ChannelBond TMDS_Decoder
-           TMDS_Clocking dvi2rgb} {
+           TWI_SlaveCtl EEPROM_8b InputSERDES PhaseAlign ChannelBond} {
     lappend vhd [file join $digi dvi2rgb src $f.vhd]
 }
+# patched copies (extra debug ports for the link diagnostics), same entity names
+lappend vhd [file join $root rtl vendor TMDS_Decoder.vhd] [file join $root rtl vendor TMDS_Clocking.vhd] \
+            [file join $root rtl vendor dvi2rgb.vhd]
 foreach f {ClockGen TMDS_Encoder OutputSERDES rgb2dvi} {
     lappend vhd [file join $digi rgb2dvi src $f.vhd]
 }

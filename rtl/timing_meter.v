@@ -27,9 +27,12 @@
 // control token (= one-pixel DE glitch during a sync pulse) can't flip it.
 //
 // Link quality:
-//   err_cnt   active lines per gate_fps window (1 s) whose DE width differs
-//             from the previous line. 0 on a clean link; every TMDS bit error
-//             that turns a control token into "data" adds ~2.
+//   err_cnt   errors per gate_fps window (1 s): DE pulses whose width differs
+//             from the last real line, plus HSync/VSync pulses shorter than
+//             SYNC_FILT clocks. 0 on a clean link; each corrupted control
+//             token typically adds 1-2.
+// Robustness: DE pulses shorter than MIN_DE are not counted as lines, and
+// sync pulses shorter than SYNC_FILT are ignored for all timing values.
 // -----------------------------------------------------------------------------
 `default_nettype none
 module timing_meter #(
@@ -37,6 +40,8 @@ module timing_meter #(
     parameter integer FPS_W       = 8,
     parameter integer PCLK_W      = 16,
     parameter integer ERR_W       = 16,
+    parameter integer MIN_DE      = 8,           // shorter DE pulses = glitches
+    parameter integer SYNC_FILT   = 4,           // sync must hold this long
     parameter integer TIMEOUT_CYC = 8_000_000    // ~108 ms at 74.25 MHz
 ) (
     input  wire              clk,
@@ -80,13 +85,26 @@ module timing_meter #(
     wire de_rise = de_q & ~de_d;
     wire de_fall = ~de_q & de_d;
 
-    // inactive level = level seen at the start of active video, confirmed by
-    // two consecutive lines (glitch-proof)
+    // DE width counter (shared by polarity detection and the h measurements)
+    reg [W-1:0] de_cnt = {W{1'b0}};
+    always @(posedge clk) begin
+        if (rst)
+            de_cnt <= {W{1'b0}};
+        else if (de_rise)
+            de_cnt <= {{(W-1){1'b0}}, 1'b1};
+        else if (de_q && de_cnt != W_MAX)
+            de_cnt <= de_cnt + 1'b1;
+    end
+    // end of a real active line (one-pixel DE glitches are not lines)
+    wire line_end = de_fall && (de_cnt >= MIN_DE);
+
+    // inactive level = level of HSync/VSync during a real active line,
+    // confirmed by two consecutive lines (glitch-proof)
     reg hs_inact = 1'b0, vs_inact = 1'b0;
     reg hs_smp   = 1'b0, vs_smp   = 1'b0, smp_vld = 1'b0;
     wire pol_agree  = smp_vld && (hs_q == hs_smp) && (vs_q == vs_smp);
     // a confirmed polarity change invalidates the frame in progress
-    wire pol_change = de_rise && pol_agree &&
+    wire pol_change = line_end && pol_agree &&
                       ((hs_q != hs_inact) || (vs_q != vs_inact));
 
     always @(posedge clk) begin
@@ -94,7 +112,7 @@ module timing_meter #(
             hs_inact <= 1'b0;
             vs_inact <= 1'b0;
             smp_vld  <= 1'b0;
-        end else if (de_rise) begin
+        end else if (line_end) begin
             hs_smp  <= hs_q;
             vs_smp  <= vs_q;
             smp_vld <= 1'b1;
@@ -105,8 +123,40 @@ module timing_meter #(
         end
     end
 
-    wire hs_a = hs_q ^ hs_inact;   // 1 while in sync pulse, polarity-free
-    wire vs_a = vs_q ^ vs_inact;
+    // Sync glitch filter: a corrupted control token flips HSync/VSync for a
+    // single pixel. A change is accepted only after SYNC_FILT stable clocks
+    // (adds the same latency to both edges, so widths/periods are unchanged);
+    // rejected pulses are reported as glitches.
+    wire hs_raw = hs_q ^ hs_inact;  // 1 while in sync pulse, polarity-free
+    wire vs_raw = vs_q ^ vs_inact;
+    localparam integer SF_W = $clog2(SYNC_FILT + 1);
+    reg            hs_a = 1'b0, vs_a = 1'b0;
+    reg [SF_W-1:0] hs_st = {SF_W{1'b0}}, vs_st = {SF_W{1'b0}};
+    reg            hs_glitch = 1'b0, vs_glitch = 1'b0;
+
+    always @(posedge clk) begin
+        hs_glitch <= 1'b0;
+        vs_glitch <= 1'b0;
+        if (rst) begin
+            hs_a  <= 1'b0;  vs_a  <= 1'b0;
+            hs_st <= {SF_W{1'b0}};  vs_st <= {SF_W{1'b0}};
+        end else begin
+            if (hs_raw != hs_a) begin
+                if (hs_st == SYNC_FILT - 1) begin hs_a <= hs_raw; hs_st <= {SF_W{1'b0}}; end
+                else hs_st <= hs_st + 1'b1;
+            end else begin
+                hs_glitch <= (hs_st != 0);
+                hs_st     <= {SF_W{1'b0}};
+            end
+            if (vs_raw != vs_a) begin
+                if (vs_st == SYNC_FILT - 1) begin vs_a <= vs_raw; vs_st <= {SF_W{1'b0}}; end
+                else vs_st <= vs_st + 1'b1;
+            end else begin
+                vs_glitch <= (vs_st != 0);
+                vs_st     <= {SF_W{1'b0}};
+            end
+        end
+    end
 
     reg  hs_a_d = 1'b0, vs_a_d = 1'b0;
     always @(posedge clk) begin
@@ -122,7 +172,6 @@ module timing_meter #(
     // ---------------- horizontal ----------------
     reg [W-1:0] h_cnt   = {W{1'b0}};  // clocks since last HSync start
     reg [W-1:0] hsw_cnt = {W{1'b0}};  // HSync width
-    reg [W-1:0] de_cnt  = {W{1'b0}};  // DE width in this line
     reg [W-1:0] h_total_cur  = {W{1'b0}};
     reg [W-1:0] h_sync_cur   = {W{1'b0}};
     reg [W-1:0] h_active_cur = {W{1'b0}};
@@ -133,7 +182,6 @@ module timing_meter #(
         if (rst) begin
             h_cnt    <= {W{1'b0}};
             hsw_cnt  <= {W{1'b0}};
-            de_cnt   <= {W{1'b0}};
             line_err <= 1'b0;
             prev_vld <= 1'b0;
         end else begin
@@ -153,16 +201,15 @@ module timing_meter #(
             if (hs_end)
                 h_sync_cur <= hsw_cnt;
 
-            // active width
-            if (de_rise)
-                de_cnt <= {{(W-1){1'b0}}, 1'b1};
-            else if (de_q && de_cnt != W_MAX)
-                de_cnt <= de_cnt + 1'b1;
+            // active width: every DE pulse that differs from the last real
+            // line is an error; only real lines update the reference
             line_err <= 1'b0;
             if (de_fall) begin
-                h_active_cur <= de_cnt;
-                prev_vld     <= 1'b1;
-                line_err     <= prev_vld && (de_cnt != h_active_cur);
+                line_err <= prev_vld && (de_cnt != h_active_cur);
+                if (de_cnt >= MIN_DE) begin
+                    h_active_cur <= de_cnt;
+                    prev_vld     <= 1'b1;
+                end
             end
         end
     end
@@ -218,7 +265,7 @@ module timing_meter #(
                 frames  <= 2'd0;
             end else begin
                 if (hs_start && line_cnt != W_MAX) line_cnt <= line_cnt + 1'b1;
-                if (de_rise  && act_cnt  != W_MAX) act_cnt  <= act_cnt  + 1'b1;
+                if (line_end && act_cnt  != W_MAX) act_cnt  <= act_cnt  + 1'b1;
 
                 if (to_cnt == TIMEOUT_CYC) begin
                     present <= 1'b0;
@@ -242,6 +289,7 @@ module timing_meter #(
     reg [FPS_W-1:0]  fps_acc  = {FPS_W{1'b0}};
     reg [PCLK_W-1:0] pclk_acc = {PCLK_W{1'b0}};
     reg [ERR_W-1:0]  err_acc  = {ERR_W{1'b0}};
+    wire [ERR_W-1:0] err_now  = line_err + hs_glitch + vs_glitch;
 
     always @(posedge clk) begin
         gf_d <= gf_s;
@@ -256,9 +304,9 @@ module timing_meter #(
         end else begin
             if (gf_edge) begin
                 err_cnt <= err_acc;
-                err_acc <= {{(ERR_W-1){1'b0}}, line_err};
-            end else if (line_err && err_acc != {ERR_W{1'b1}}) begin
-                err_acc <= err_acc + 1'b1;
+                err_acc <= err_now;
+            end else if (err_acc <= {ERR_W{1'b1}} - 3) begin
+                err_acc <= err_acc + err_now;
             end
 
             if (gf_edge) begin

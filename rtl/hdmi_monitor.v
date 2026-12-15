@@ -13,6 +13,17 @@
 //   6 h_sync     7 link errors per second (lines with a wrong DE width;
 //                  0 = clean TMDS input, > 0 = bit errors on HDMI IN)
 //   "----" = no pixel clock lock / no valid frames / value > 9999.
+//
+// Diagnostics page (page = 1, DIP switch 6), shown whenever the clock is locked:
+//   0 link errors/s, channel 0 (blue + syncs)  - real bit errors, see
+//   1 link errors/s, channel 1 (green)           tmds_link_diag.v
+//   2 link errors/s, channel 2 (red)
+//     with show_raw = 1: strict DVI encoder-rule violations/s instead
+//     (high here but ~0 above = the source's encoder deviates, link is fine)
+//   3/4/5 IDELAY eye width in taps (78 ps), channel 0/1/2
+//         (one bit = 1347 ps = ~17 taps at 742.5 Mb/s; bigger = more margin)
+//   6 alignment error flags "r g b" (1 = PhaseAlign gave up on that channel)
+//   7 TMDS clock lock losses since reset
 //   show_raw = 1: display the latest measurements even without valid frames
 //                 (debug: e.g. the source sends HDMI data islands).
 // -----------------------------------------------------------------------------
@@ -37,6 +48,7 @@ module hdmi_monitor #(
     input  wire        sys_clk,
     input  wire        sys_rst,
     input  wire [2:0]  sel,            // display select (synchronous to sys_clk)
+    input  wire        page,           // 0: video timing, 1: link diagnostics
     input  wire        show_raw,       // 1: show values even if frames aren't valid
     input  wire        pix_locked,     // async, e.g. dvi2rgb pLocked
     output wire [7:0]  seg,
@@ -52,7 +64,11 @@ module hdmi_monitor #(
     input  wire        vid_de,
     input  wire        vid_hs,
     input  wire        vid_vs,
-    output wire [115:0] pix_meas       // raw measurements for ILA (see layout below)
+    input  wire [29:0] tmds_sym,       // dvi2rgb raw symbols {ch2,ch1,ch0} (BUFR domain)
+    input  wire [2:0]  tmds_vld,
+    input  wire [14:0] eye_size,       // {ch2,ch1,ch0}, 5 bits each (quasi-static)
+    input  wire [2:0]  align_err,
+    output wire [229:0] pix_meas       // raw measurements for ILA (see layout below)
 );
     // ======================= sys: measurement gates =========================
     localparam integer GF_W = $clog2(FPS_GATE_CYC);
@@ -103,20 +119,36 @@ module hdmi_monitor #(
         .present(present), .saw_vsync(saw_vsync), .frame_tick(frame_tick)
     );
 
+    // per-channel invalid-symbol counters (same 1 s window as fps)
+    wire [47:0] link_err, strict_err;
+    tmds_link_diag #(.CNT_W(16)) u_diag (
+        .clk(pix_clk), .rst(pix_rst), .sym_in(tmds_sym), .vld_in(tmds_vld),
+        .gate_tgl(gate_fps_tgl), .link_cnt(link_err), .strict_cnt(strict_err)
+    );
+    reg [14:0] eye_q = 15'd0;
+    reg [2:0]  aerr_q = 3'd0;
+    always @(posedge pix_clk) begin
+        eye_q  <= eye_size;
+        aerr_q <= align_err;
+    end
+
     // Snapshot layout (also exported for the ILA):
+    //  [229:182] strict encoder-rule violations/s {ch2,ch1,ch0}, 16 bits each
+    //  [181:179] align_err {ch2,ch1,ch0}   [178:164] eye size {ch2,ch1,ch0}
+    //  [163:116] link errors/s {ch2,ch1,ch0}, 16 bits each
     //  [115:100] err_cnt
     //  [99] present [98] saw_vsync [97] hs_pol [96] vs_pol
     //  [95:88] fps  [87:72] pclk_cnt
     //  [71:60] h_active [59:48] h_total [47:36] h_sync
     //  [35:24] v_active [23:12] v_total [11:0]  v_sync
-    assign pix_meas = {err_cnt, present, saw_vsync, hs_pol, vs_pol, fps, pclk_cnt,
+    assign pix_meas = {strict_err, aerr_q, eye_q, link_err, err_cnt, present, saw_vsync, hs_pol, vs_pol, fps, pclk_cnt,
                        h_active, h_total, h_sync, v_active, v_total, v_sync};
 
     // ======================= CDC pix -> sys =================================
-    wire [115:0] m;
+    wire [229:0] m;
     wire        m_valid;
 
-    cdc_bus_handshake #(.W(116)) u_cdc (
+    cdc_bus_handshake #(.W(230)) u_cdc (
         .src_clk(pix_clk), .src_rst(pix_rst), .src_data(pix_meas),
         .dst_clk(sys_clk), .dst_rst(sys_rst), .dst_data(m), .dst_valid(m_valid)
     );
@@ -136,6 +168,16 @@ module hdmi_monitor #(
             stale_cnt <= stale_cnt + 1'b1;
     end
 
+    wire [15:0] m_str2      = m[229:214];
+    wire [15:0] m_str1      = m[213:198];
+    wire [15:0] m_str0      = m[197:182];
+    wire [2:0]  m_aerr      = m[181:179];
+    wire [4:0]  m_eye2      = m[178:174];
+    wire [4:0]  m_eye1      = m[173:169];
+    wire [4:0]  m_eye0      = m[168:164];
+    wire [15:0] m_sym2      = m[163:148];
+    wire [15:0] m_sym1      = m[147:132];
+    wire [15:0] m_sym0      = m[131:116];
     wire [15:0] m_err       = m[115:100];
     wire        m_present   = m[99];
     wire        m_saw_vsync = m[98];
@@ -149,6 +191,20 @@ module hdmi_monitor #(
     wire [11:0] m_v_sync    = m[11:0];
 
     wire video_ok = locked_s && !stale && m_present;
+
+    // TMDS clock lock losses since reset (sys domain)
+    reg        locked_d  = 1'b0;
+    reg [15:0] lock_loss = 16'd0;
+    always @(posedge sys_clk) begin
+        locked_d <= locked_s;
+        if (sys_rst)
+            lock_loss <= 16'd0;
+        else if (locked_d && !locked_s && lock_loss != 16'hFFFF)
+            lock_loss <= lock_loss + 1'b1;
+    end
+    function [15:0] sat9999(input [15:0] v);
+        sat9999 = (v > 16'd9999) ? 16'd9999 : v;
+    endfunction
 
     always @(posedge sys_clk) begin
         if (sys_rst) begin
@@ -171,6 +227,19 @@ module hdmi_monitor #(
     reg        val_ok;
     always @* begin
         val_ok = video_ok || (show_raw && locked_s && !stale);
+        if (page) begin
+            val_ok = locked_s && !stale;
+            case (sel)
+                3'd0: val_sel = sat9999(show_raw ? m_str0 : m_sym0);
+                3'd1: val_sel = sat9999(show_raw ? m_str1 : m_sym1);
+                3'd2: val_sel = sat9999(show_raw ? m_str2 : m_sym2);
+                3'd3: val_sel = {11'd0, m_eye0};
+                3'd4: val_sel = {11'd0, m_eye1};
+                3'd5: val_sel = {11'd0, m_eye2};
+                3'd6: val_sel = m_aerr[2] * 16'd100 + m_aerr[1] * 16'd10 + m_aerr[0];
+                default: begin val_sel = sat9999(lock_loss); val_ok = 1'b1; end
+            endcase
+        end else
         case (sel)
             3'd0: val_sel = {8'd0, m_fps};
             3'd1: val_sel = {4'd0, m_h_active};
@@ -179,7 +248,7 @@ module hdmi_monitor #(
             3'd4: val_sel = {4'd0, m_v_total};
             3'd5: begin val_sel = m_pclk; val_ok = locked_s && !stale; end
             3'd6: val_sel = {4'd0, m_h_sync};
-            default: val_sel = (m_err > 16'd9999) ? 16'd9999 : m_err;
+            default: val_sel = sat9999(m_err);
         endcase
     end
 
@@ -189,17 +258,17 @@ module hdmi_monitor #(
     reg [DU_W-1:0] du_cnt   = {DU_W{1'b0}};
     reg [15:0]     disp_val = 16'd0;
     reg            disp_ok  = 1'b0;
-    reg [2:0]      disp_sel = 3'd0;
+    reg [4:0]      disp_sel = 5'd0;   // {show_raw, page, sel}
 
     always @(posedge sys_clk) begin
         if (sys_rst) begin
             du_cnt  <= {DU_W{1'b0}};
             disp_ok <= 1'b0;
-        end else if (du_cnt == DISP_UPD_CYC - 1 || sel != disp_sel || (disp_ok && !val_ok)) begin
+        end else if (du_cnt == DISP_UPD_CYC - 1 || {show_raw, page, sel} != disp_sel || (disp_ok && !val_ok)) begin
             du_cnt   <= {DU_W{1'b0}};
             disp_val <= val_sel;
             disp_ok  <= val_ok;
-            disp_sel <= sel;
+            disp_sel <= {show_raw, page, sel};
         end else begin
             du_cnt <= du_cnt + 1'b1;
         end
@@ -210,7 +279,7 @@ module hdmi_monitor #(
     bin2bcd u_bcd (.bin(disp_val[13:0]), .bcd(bcd), .ovf(bcd_ovf));
 
     wire show_dash = !disp_ok || bcd_ovf || (disp_val[15:14] != 2'b00);
-    wire is_mhz    = (disp_sel == 3'd5);
+    wire is_mhz    = (disp_sel[3:0] == 4'd5);
 
     // leading-zero blanking (pixel clock keeps "0.xx" format)
     wire       z3 = (bcd[15:12] == 4'd0);
