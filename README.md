@@ -24,7 +24,7 @@ Requirements:
 
 ```bash
 scripts/setup.sh                                   # once: fetch ip/, uv sync, rtl/mem/, .env
-cd build && ~/Xilinx/2026.2/Vivado/bin/vivado -mode batch -nojournal -log build.log \
+mkdir -p build && cd build && ~/Xilinx/2026.2/Vivado/bin/vivado -mode batch -nojournal -log build.log \
     -source ../scripts/build.tcl                   # -> build/hdmi2udp_top.bit (~15 min)
 ```
 The build prints `BUILD DONE WNS=… WHS=…`. If timing fails it prints `BUILD FAILED: TIMING`
