@@ -19,6 +19,17 @@
 // DIP SW[4]  : HDMI OUT shows internal 720p colour bars instead of the input
 //              (clocked by the recovered PixelClk, so a source must be present).
 //              Separates input-side from output-side problems.
+// DIP SW[6]  : Ethernet source: OFF = LIVE - the HDMI OUT picture (input or
+//              DIP-5 colour bars) JPEG-encoded by mjpegZero, ON = test ROM
+// Ethernet     : MJPEG as UDP broadcast to port 5000, 1000 Mb/s RGMII
+//              (RTL8211E, TXC +90 deg - verified on the board), raw JPEG
+//              bytes per datagram. Receive with scripts/mjpeg_udp_rx.py.
+//              Live: one JPEG per 1280x720 input frame (60 fps at 720p60);
+//              frames are only encoded while the input timing is 1280x720
+//              (LED 6) or the DIP-5 test pattern is on.
+//              Test ROM: pre-compressed sequence (rtl/mem/test_mjpeg*.mem,
+//              scripts/make_test_mjpeg.py), each picture ETH_FRAME_REP times.
+// DIP SW[7]  : test-ROM stream rate: OFF = 60 fps, ON = 100 fps
 // Reset button: resets everything and pulses HPD low for HPD_LOW_CYC, which
 //               makes the Pi re-read the EDID.
 //
@@ -36,6 +47,20 @@ module hdmi2udp_top #(
     // EDID served over DDC. Read by VHDL textio at elaboration: in a Vivado
     // project pass an ABSOLUTE path (scripts/add_sources.tcl does this).
     parameter         EDID_FILE      = "dgl_720p_cea.data",
+    // MJPEG test sequence (read with $readmemh: absolute paths in Vivado)
+    parameter         ETH_MEM_FILE   = "test_mjpeg.mem",
+    parameter         ETH_IDX_FILE   = "test_mjpeg_idx.mem",
+    parameter integer ETH_N_FRAMES   = 5,
+    parameter integer ETH_ROM_DEPTH  = 131072,
+    parameter integer ETH_FRAME_CYC  = 125_000_000 / 60,    // 60 fps
+    parameter integer ETH_FRAME_REP  = 12,                  // 12 x 5 pictures = 1 s loop
+    parameter integer ETH_ALT_CYC    = 125_000_000 / 100,   // DIP 8 ON: 100 fps
+    parameter integer ETH_ALT_REP    = 20,                  // still a 1 s loop
+    parameter integer ENC_W          = 1280,                // live JPEG frame size
+    parameter integer ENC_H          = 720,                 //  (= input resolution)
+    parameter integer ENC_QUALITY    = 90,                  // JPEG quality 1..100
+    parameter integer ETH_RST_CYC    = 125_000_000 / 50,    // PHY reset low 20 ms
+    parameter integer ETH_WAIT_CYC   = 125_000_000 / 10,    // then 100 ms before data
     // TMDS clock-recovery MMCM bandwidth: "HIGH" tracks source jitter better
     // (fewer bit errors with the Pi 5), "OPTIMIZED" = Digilent default
     parameter         RX_MMCM_BW     = "HIGH",
@@ -75,22 +100,32 @@ module hdmi2udp_top #(
     output wire       hdmi_tx_clk_p,
     output wire       hdmi_tx_clk_n,
     output wire [2:0] hdmi_tx_p,
-    output wire [2:0] hdmi_tx_n
+    output wire [2:0] hdmi_tx_n,
+
+    // Gigabit Ethernet (RTL8211E, RGMII) - transmit only
+    output wire       eth_txc,
+    output wire [3:0] eth_txd,
+    output wire       eth_tx_ctl,
+    output wire       eth_rst_n
 );
     // ======================= clocks & resets ================================
-    wire clk200, clk_sys, mmcm_locked;
+    wire clk200, clk_sys, clk125, clk125_txc, mmcm_locked;
+    wire [7:0] sw = DIP_ACTIVE_LOW ? ~dip_sw : dip_sw;   // 1 = switch ON
 
     clk_gen u_clk_gen (
         .clk100_in(clk100), .rst(1'b0),
-        .clk200(clk200), .clk_sys(clk_sys), .locked(mmcm_locked)
+        .clk200(clk200), .clk_sys(clk_sys),
+        .clk125(clk125), .txc_sel(1'b0), .clk125_txc(clk125_txc),   // +90 deg
+        .locked(mmcm_locked)
     );
 
     wire btn     = BTN_ACTIVE_LOW ? ~btn_rst : btn_rst;
     wire arst    = btn | ~mmcm_locked;
-    wire rst_sys, rst_200;
+    wire rst_sys, rst_200, rst_125;
 
     reset_sync u_rst_sys (.clk(clk_sys), .arst(arst), .rst(rst_sys));
     reset_sync u_rst_200 (.clk(clk200),  .arst(arst), .rst(rst_200));
+    reset_sync u_rst_125 (.clk(clk125),  .arst(arst), .rst(rst_125));
 
     // ======================= HDMI receiver ==================================
     (* mark_debug = "true" *) wire [23:0] vid_pData;   // {R, B, G} !
@@ -167,7 +202,6 @@ module hdmi2udp_top #(
     wire        pat_sel;
     wire        pat_de, pat_hs, pat_vs;
     wire [23:0] pat_rgb;                // {R,G,B}
-    wire [7:0] sw = DIP_ACTIVE_LOW ? ~dip_sw : dip_sw;   // 1 = switch ON
     sync_bit u_sync_pat (.clk(PixelClk), .d(sw[4]), .q(pat_sel));
 
     video_timing_gen u_pattern (        // defaults = CEA 1280x720p60
@@ -223,6 +257,7 @@ module hdmi2udp_top #(
     sync_bit u_sync_page (.clk(clk_sys), .d(sw[5]), .q(page));
 
     wire st_locked, st_present, st_saw_vsync, st_timing_ok;
+    wire [49:0] enc_diag_sys;           // MJPEG path diagnostics (see enc_diag.v)
     (* mark_debug = "true" *) wire [229:0] pix_meas;
 
     hdmi_monitor #(
@@ -241,7 +276,106 @@ module hdmi2udp_top #(
         .vid_de(vid_pVDE), .vid_hs(vid_pHSync), .vid_vs(vid_pVSync),
         .tmds_sym(tmds_sym), .tmds_vld(tmds_vld),
         .eye_size(eye_size), .align_err(align_err),
+        .enc_diag(enc_diag_sys),
         .pix_meas(pix_meas)
+    );
+
+    // ======================= Ethernet: MJPEG test stream ====================
+    // PHY reset (straps are re-sampled on release), then a pause, then data.
+    localparam integer ER_W = $clog2(ETH_RST_CYC + ETH_WAIT_CYC + 1);
+    reg [ER_W-1:0] eth_cnt  = {ER_W{1'b0}};
+    reg            phy_rst_n = 1'b0;
+    reg            eth_go    = 1'b0;
+    always @(posedge clk125) begin
+        if (rst_125) begin
+            eth_cnt   <= {ER_W{1'b0}};
+            phy_rst_n <= 1'b0;
+            eth_go    <= 1'b0;
+        end else begin
+            if (eth_cnt != ETH_RST_CYC + ETH_WAIT_CYC) eth_cnt <= eth_cnt + 1'b1;
+            phy_rst_n <= (eth_cnt >= ETH_RST_CYC);
+            eth_go    <= (eth_cnt == ETH_RST_CYC + ETH_WAIT_CYC);
+        end
+    end
+    assign eth_rst_n = phy_rst_n;
+
+    wire        eth_100fps, eth_rom;
+    sync_bit u_sync_fps (.clk(clk125), .d(sw[7]), .q(eth_100fps));
+    sync_bit u_sync_src (.clk(clk125), .d(sw[6]), .q(eth_rom));
+    wire        eth_live = !eth_rom;
+
+    // ---- live path: HDMI OUT picture -> JPEG -> packets (125 MHz) ----
+    // admit frames only with a valid 1280x720 input or the internal pattern
+    wire        enc_gate = pat_sel | st_timing_ok;      // async, synced inside
+    wire [23:0] v_tdata;
+    wire        v_tvalid, v_tready, v_tlast, v_tuser, v_ovf;
+    video_to_axis #(.IMG_W(ENC_W), .IMG_H(ENC_H), .GAP_CYC(4000)) u_v2a (
+        .pix_clk(PixelClk), .pix_rst(rst_pix), .enable(enc_gate),
+        .de(out_de), .rgb({out_data[23:16], out_data[7:0], out_data[15:8]}),  // {R,B,G}->{R,G,B}
+        .overflow(v_ovf),
+        .axis_clk(clk125), .axis_rst(rst_125),
+        .m_tdata(v_tdata), .m_tvalid(v_tvalid), .m_tready(v_tready),
+        .m_tlast(v_tlast), .m_tuser(v_tuser)
+    );
+
+    wire [7:0]  j_tdata;
+    wire        j_tvalid, j_tlast, enc_enabled;
+    mjpeg_encoder #(.IMG_W(ENC_W), .IMG_H(ENC_H), .QUALITY(ENC_QUALITY)) u_enc (
+        .clk(clk125), .rst(rst_125),
+        .s_tdata(v_tdata), .s_tvalid(v_tvalid), .s_tready(v_tready),
+        .s_tlast(v_tlast), .s_tuser(v_tuser),
+        .m_tdata(j_tdata), .m_tvalid(j_tvalid), .m_tlast(j_tlast),
+        .enabled(enc_enabled)
+    );
+
+    wire        pk_valid, pk_last, pk_pop, pb_pop, p_ovf;
+    wire [10:0] pk_len;
+    wire [7:0]  pb_data;
+    wire [15:0] pkt_level;
+    jpeg_packetizer #(.MAX_PAYLOAD(1400), .BYTE_AW(15)) u_pkt (
+        .clk(clk125), .rst(rst_125 | eth_rom),           // flushed while the ROM plays
+        .s_tdata(j_tdata), .s_tvalid(j_tvalid), .s_tlast(j_tlast),
+        .pk_valid(pk_valid), .pk_len(pk_len), .pk_last(pk_last), .pk_pop(pk_pop),
+        .pb_data(pb_data), .pb_pop(pb_pop), .overflow(p_ovf), .level(pkt_level)
+    );
+
+    wire [7:0]  gmii_txd;
+    wire        gmii_tx_en;
+    udp_mjpeg_streamer #(
+        .MEM_FILE(ETH_MEM_FILE), .IDX_FILE(ETH_IDX_FILE),
+        .N_FRAMES(ETH_N_FRAMES), .ROM_DEPTH(ETH_ROM_DEPTH),
+        .FRAME_PERIOD_CYC(ETH_FRAME_CYC), .FRAME_REPEAT(ETH_FRAME_REP),
+        .ALT_PERIOD_CYC(ETH_ALT_CYC), .ALT_REPEAT(ETH_ALT_REP)
+    ) u_streamer (
+        .clk(clk125), .rst(rst_125), .enable(eth_go), .alt_rate(eth_100fps),
+        .live(eth_live),
+        .pk_valid(pk_valid), .pk_len(pk_len), .pk_last(pk_last), .pk_pop(pk_pop),
+        .pb_data(pb_data), .pb_pop(pb_pop),
+        .txd(gmii_txd), .tx_en(gmii_tx_en), .frames_sent()
+    );
+
+    // ---- MJPEG path health counters -> 7-segment (DIP 6 + DIP 4, settings 3-7)
+    wire [15:0] d_brk_enc, d_brk_pkt;
+    wire [7:0]  d_fps_enc, d_peak_kb;
+    wire        d_v_ovf;
+    enc_diag #(.CLK_HZ(125_000_000), .LEVEL_W(16)) u_enc_diag (
+        .clk(clk125), .rst(rst_125),
+        .enc_data(j_tdata), .enc_valid(j_tvalid),
+        .pkt_data(pb_data), .pkt_pop(pb_pop), .pkt_level(pkt_level),
+        .v_ovf_async(v_ovf), .p_ovf(p_ovf),
+        .brk_enc(d_brk_enc), .brk_pkt(d_brk_pkt), .fps_enc(d_fps_enc), .peak_kb(d_peak_kb),
+        .v_ovf(d_v_ovf)
+    );
+    cdc_bus_handshake #(.W(50)) u_cdc_enc (
+        .src_clk(clk125), .src_rst(rst_125),
+        .src_data({p_ovf, d_v_ovf, d_peak_kb, d_fps_enc, d_brk_pkt, d_brk_enc}),
+        .dst_clk(clk_sys), .dst_rst(rst_sys),
+        .dst_data(enc_diag_sys), .dst_valid()
+    );
+
+    rgmii_tx u_rgmii_tx (
+        .clk(clk125), .clk_txc(clk125_txc), .txd(gmii_txd), .tx_en(gmii_tx_en),
+        .rgmii_txc(eth_txc), .rgmii_txd(eth_txd), .rgmii_tx_ctl(eth_tx_ctl)
     );
 
     // ======================= LEDs ===========================================

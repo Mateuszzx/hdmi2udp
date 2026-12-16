@@ -68,7 +68,8 @@ module tb_top;
         .FPS_GATE_CYC(100_000), .PCLK_GATE_CYC(10_000), .DISP_UPD_CYC(5_000),
         .STALE_CYC(2_000), .REFRESH_CYC(20), .PIX_TIMEOUT_CYC(200_000),
         .EXP_H_ACTIVE(HA), .EXP_V_ACTIVE(VA),
-        .EXP_H_TOTAL(HA+HFP+HS+HBP), .EXP_V_TOTAL(VA+VFP+VS+VBP)
+        .EXP_H_TOTAL(HA+HFP+HS+HBP), .EXP_V_TOTAL(VA+VFP+VS+VBP),
+        .ENC_W(HA), .ENC_H(VA), .ETH_RST_CYC(100), .ETH_WAIT_CYC(100)
     ) u_top (
         .clk100(clk100), .btn_rst(btn), .dip_sw(dip),
         .led(led), .seg(seg), .seg_en(seg_en),
@@ -76,7 +77,8 @@ module tb_top;
         .hdmi_rx_p(tx_p), .hdmi_rx_n(tx_n),
         .hdmi_rx_scl(scl), .hdmi_rx_sda(sda), .hdmi_rx_hpd(hpd),
         .hdmi_tx_clk_p(out_clk_p), .hdmi_tx_clk_n(out_clk_n),
-        .hdmi_tx_p(out_p), .hdmi_tx_n(out_n)
+        .hdmi_tx_p(out_p), .hdmi_tx_n(out_n),
+        .eth_txc(), .eth_txd(), .eth_tx_ctl(), .eth_rst_n()
     );
 
     // ---------------- pixel checker (DUT receive side) ----------------
@@ -188,6 +190,10 @@ module tb_top;
         expect_true(px_bad == 0 && lines_checked == 2 * VA, "received pixels == colour bars");
         $display("   %0d aligned symbol slots, %0d with an invalid symbol", sym_seen, sym_bad);
         expect_true(sym_seen > 1000 && sym_bad == 0, "0 invalid TMDS symbols (all channels)");
+        $display("   live MJPEG: %0d JPEG frames sent over Ethernet, encoder enabled=%b, overflow v=%b p=%b",
+                 u_top.u_streamer.frames_sent, u_top.enc_enabled, u_top.v_ovf, u_top.p_ovf);
+        expect_true(u_top.u_streamer.frames_sent >= 1 && !u_top.v_ovf && !u_top.p_ovf,
+                    "live JPEG frames sent, no overflow");
         expect_true(out_clk_edges > 1000, "HDMI OUT TMDS clock running");
 
         if (errors == 0) $display("TEST PASSED: tb_top");

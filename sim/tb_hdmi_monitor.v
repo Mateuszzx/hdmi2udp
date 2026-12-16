@@ -65,6 +65,7 @@ module tb_hdmi_monitor;
         .vid_de(de), .vid_hs(hs), .vid_vs(vs),
         .tmds_sym({TKN, sym1, TKN}), .tmds_vld(3'b111),
         .eye_size({5'd14, 5'd13, 5'd12}), .align_err(3'b010),
+        .enc_diag({1'b1, 1'b0, 8'd17, 8'd60, 16'd5, 16'd3}),
         .pix_meas(pix_meas)
     );
 
@@ -172,6 +173,11 @@ module tb_hdmi_monitor;
         show_raw = 1;
         sel = 1; expect_display("  25", "  25", "diag1 strict ch1");
         sel = 2; expect_display("   0", "   0", "diag2 strict ch2");
+        sel = 3; expect_display("   1", "   1", "enc3 ovf flags v p");
+        sel = 4; expect_display("   3", "   3", "enc4 broken at encoder");
+        sel = 5; expect_display("   5", "   5", "enc5 broken at packets");
+        sel = 6; expect_display("  60", "  60", "enc6 encoder fps");
+        sel = 7; expect_display("  17", "  17", "enc7 peak KB");
         show_raw = 0;
         sel = 3; expect_display("  12", "  12", "diag3 eye ch0");
         sel = 4; expect_display("  13", "  13", "diag4 eye ch1");

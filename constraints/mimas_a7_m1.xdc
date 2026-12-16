@@ -65,6 +65,21 @@ set_property -dict {PACKAGE_PIN G2 IOSTANDARD LVCMOS33} [get_ports hdmi_rx_hpd]
 ## 74.25 MHz (720p). Keep consistent with dvi2rgb kClkRange = 2.
 create_clock -period 13.468 -name tmds_rx_clk [get_ports hdmi_rx_clk_p]
 
+# ---- Gigabit Ethernet, RTL8211E RGMII (bank 14, 3.3 V) - transmit side only ----
+set_property -dict {PACKAGE_PIN U20 IOSTANDARD LVCMOS33 SLEW FAST} [get_ports eth_txc]
+set_property -dict {PACKAGE_PIN V18 IOSTANDARD LVCMOS33 SLEW FAST} [get_ports {eth_txd[0]}]
+set_property -dict {PACKAGE_PIN U18 IOSTANDARD LVCMOS33 SLEW FAST} [get_ports {eth_txd[1]}]
+set_property -dict {PACKAGE_PIN V17 IOSTANDARD LVCMOS33 SLEW FAST} [get_ports {eth_txd[2]}]
+set_property -dict {PACKAGE_PIN U17 IOSTANDARD LVCMOS33 SLEW FAST} [get_ports {eth_txd[3]}]
+set_property -dict {PACKAGE_PIN T20 IOSTANDARD LVCMOS33 SLEW FAST} [get_ports eth_tx_ctl]
+set_property -dict {PACKAGE_PIN R14 IOSTANDARD LVCMOS33}           [get_ports eth_rst_n]
+# The TX clock/data phase is set by the MMCM (+90 deg, or 0 deg via DIP 7) and
+# the ODDRs in the IOBs, not by the router; no output-delay analysis needed.
+set_false_path -to [get_ports {eth_txc eth_txd[*] eth_tx_ctl eth_rst_n}]
+# Unused pins float instead of the default weak pull-down: the RTL8211E's RX
+# pins double as configuration straps sampled when we release its reset.
+set_property BITSTREAM.CONFIG.UNUSEDPIN Pullnone [current_design]
+
 ## ---------------- HDMI OUT (source) ----------------
 set_property -dict {PACKAGE_PIN L3 IOSTANDARD TMDS_33} [get_ports hdmi_tx_clk_p]
 set_property -dict {PACKAGE_PIN K3 IOSTANDARD TMDS_33} [get_ports hdmi_tx_clk_n]
@@ -82,6 +97,20 @@ set_property -dict {PACKAGE_PIN F1 IOSTANDARD TMDS_33} [get_ports {hdmi_tx_n[2]}
 set_clock_groups -asynchronous \
     -group [get_clocks -include_generated_clocks clk100] \
     -group [get_clocks -include_generated_clocks tmds_rx_clk]
+
+## clk125 <-> clk_sys come from the same MMCM, so they are timed as related
+## (2 ns between edges). The MJPEG diagnostics cross them through a
+## req/ack handshake (cdc_bus_handshake: data held stable, req/ack double-
+## synchronised), so only the wire delay matters.
+set_max_delay -datapath_only 8.0 \
+    -from [get_cells -hier -filter {NAME =~ *u_cdc_enc/hold_reg*}] \
+    -to   [get_cells -hier -filter {NAME =~ *u_cdc_enc/dst_data_reg*}]
+set_max_delay -datapath_only 8.0 \
+    -from [get_cells -hier -filter {NAME =~ *u_cdc_enc/req_reg}] \
+    -to   [get_cells -hier -filter {NAME =~ *u_cdc_enc/u_req_sync/sr_reg[0]}]
+set_max_delay -datapath_only 8.0 \
+    -from [get_cells -hier -filter {NAME =~ *u_cdc_enc/ack_reg}] \
+    -to   [get_cells -hier -filter {NAME =~ *u_cdc_enc/u_ack_sync/sr_reg[0]}]
 
 ## Human-speed I/O
 set_false_path -from [get_ports {btn_rst dip_sw[*]}]

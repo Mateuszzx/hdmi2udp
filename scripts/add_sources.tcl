@@ -34,6 +34,14 @@ foreach n {dvi2rgb TMDS_Decoder TMDS_Clocking} {
 
 # ---- design sources ----
 add_if_missing sources_1 [glob [file join $root rtl *.v]]
+# mjpegZero JPEG encoder (ip/mjpegZero, Apache-2.0 + Commons Clause)
+set mjz [file join $root ip mjpegZero rtl]
+set mjz_files {}
+foreach f {bram_sdp input_buffer dct_1d dct_2d quantizer huffman_encoder bitstream_packer
+           jfif_writer axi4_lite_regs rgb_to_ycbcr mjpegzero_enc_top} {
+    lappend mjz_files [file join $mjz $f.v]
+}
+add_if_missing sources_1 $mjz_files
 
 set vhd {}
 foreach f {DVI_Constants SyncAsync SyncAsyncReset SyncBase GlitchFilter ResyncToBUFG
@@ -51,7 +59,9 @@ add_if_missing sources_1 $vhd
 set_property top hdmi2udp_top [get_filesets sources_1]
 # EDID file: absolute path, because synthesis runs inside .runs/synth_1
 set edid [file join $digi dvi2rgb src dgl_720p_cea.data]
-set_property generic "EDID_FILE=\"$edid\"" [get_filesets sources_1]
+set mem [file join $root rtl mem test_mjpeg.mem]
+set idx [file join $root rtl mem test_mjpeg_idx.mem]
+set_property generic "EDID_FILE=\"$edid\" ETH_MEM_FILE=\"$mem\" ETH_IDX_FILE=\"$idx\"" [get_filesets sources_1]
 
 # ---- constraints ----
 add_if_missing constrs_1 [list [file join $root constraints mimas_a7_m1.xdc] \

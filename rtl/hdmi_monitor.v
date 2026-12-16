@@ -24,6 +24,12 @@
 //         (one bit = 1347 ps = ~17 taps at 742.5 Mb/s; bigger = more margin)
 //   6 alignment error flags "r g b" (1 = PhaseAlign gave up on that channel)
 //   7 TMDS clock lock losses since reset
+//   with show_raw = 1, settings 3-7 show the live MJPEG path (enc_diag.v):
+//   3 overflow flags "v p" (video FIFO, packet buffer; 1 = overflowed)
+//   4 frames without EOI at the encoder output, since reset
+//   5 frames without EOI in the bytes sent to Ethernet, since reset
+//   6 JPEG frames per second at the encoder output
+//   7 peak packet-buffer fill since reset, KB (buffer = 32 KB)
 //   show_raw = 1: display the latest measurements even without valid frames
 //                 (debug: e.g. the source sends HDMI data islands).
 // -----------------------------------------------------------------------------
@@ -68,6 +74,8 @@ module hdmi_monitor #(
     input  wire [2:0]  tmds_vld,
     input  wire [14:0] eye_size,       // {ch2,ch1,ch0}, 5 bits each (quasi-static)
     input  wire [2:0]  align_err,
+    // MJPEG path diagnostics, already in the system domain
+    input  wire [49:0] enc_diag,       // {p_ovf, v_ovf, peak_kb, fps_enc, brk_pkt, brk_enc}
     output wire [229:0] pix_meas       // raw measurements for ILA (see layout below)
 );
     // ======================= sys: measurement gates =========================
@@ -239,6 +247,17 @@ module hdmi_monitor #(
                 3'd6: val_sel = m_aerr[2] * 16'd100 + m_aerr[1] * 16'd10 + m_aerr[0];
                 default: begin val_sel = sat9999(lock_loss); val_ok = 1'b1; end
             endcase
+            if (show_raw) begin            // MJPEG path diagnostics (enc_diag.v)
+                case (sel)
+                    3'd3: val_sel = enc_diag[48] * 16'd10 + enc_diag[49];
+                    3'd4: val_sel = sat9999(enc_diag[15:0]);
+                    3'd5: val_sel = sat9999(enc_diag[31:16]);
+                    3'd6: val_sel = {8'd0, enc_diag[39:32]};
+                    3'd7: val_sel = {8'd0, enc_diag[47:40]};
+                    default: ;
+                endcase
+                if (sel >= 3'd3) val_ok = 1'b1;
+            end
         end else
         case (sel)
             3'd0: val_sel = {8'd0, m_fps};

@@ -10,14 +10,22 @@ VIVADO_BIN="${VIVADO_BIN:-$HOME/Xilinx/2026.2/Vivado/bin}"
 export PATH="$VIVADO_BIN:$PATH"
 
 DIGI="$ROOT/ip/vivado-library/ip"
+MJZ="$ROOT/ip/mjpegZero/rtl"
+MJPEG=( "$MJZ"/bram_sdp.v "$MJZ"/input_buffer.v "$MJZ"/dct_1d.v "$MJZ"/dct_2d.v
+        "$MJZ"/quantizer.v "$MJZ"/huffman_encoder.v "$MJZ"/bitstream_packer.v
+        "$MJZ"/jfif_writer.v "$MJZ"/axi4_lite_regs.v "$MJZ"/rgb_to_ycbcr.v
+        "$MJZ"/mjpegzero_enc_top.v )
 RTL=(
   "$ROOT/rtl/sync_bit.v" "$ROOT/rtl/reset_sync.v" "$ROOT/rtl/heartbeat.v"
   "$ROOT/rtl/bin2bcd.v" "$ROOT/rtl/cdc_bus_handshake.v" "$ROOT/rtl/seven_seg_mux.v"
   "$ROOT/rtl/video_timing_gen.v" "$ROOT/rtl/timing_meter.v" "$ROOT/rtl/tmds_symbol_check.v"
   "$ROOT/rtl/tmds_link_diag.v" "$ROOT/rtl/hdmi_monitor.v"
+  "$ROOT/rtl/udp_mjpeg_streamer.v" "$ROOT/rtl/rgmii_tx.v"
+  "$ROOT/rtl/async_fifo.v" "$ROOT/rtl/sync_fifo.v" "$ROOT/rtl/video_to_axis.v"
+  "$ROOT/rtl/jpeg_packetizer.v" "$ROOT/rtl/enc_diag.v" "$ROOT/rtl/mjpeg_encoder.v" "$ROOT/rtl/rgb_to_yuyv.v"
 )
 
-UNIT_TBS=(tb_bin2bcd tb_cdc_bus_handshake tb_timing_meter tb_tmds_link_diag tb_hdmi_monitor)
+UNIT_TBS=(tb_bin2bcd tb_cdc_bus_handshake tb_timing_meter tb_tmds_link_diag tb_hdmi_monitor tb_udp_mjpeg tb_enc_diag tb_rgb_to_yuyv tb_hdmi_jpeg)
 TBS=("$@"); [ ${#TBS[@]} -eq 0 ] && TBS=("${UNIT_TBS[@]}")
 
 fail=0
@@ -53,13 +61,15 @@ for tb in "${TBS[@]}"; do
       "$DIGI"/rgb2dvi/src/ClockGen.vhd "$DIGI"/rgb2dvi/src/TMDS_Encoder.vhd \
       "$DIGI"/rgb2dvi/src/OutputSERDES.vhd "$DIGI"/rgb2dvi/src/rgb2dvi.vhd > xvhdl.log
     cp "$DIGI"/dvi2rgb/src/dgl_720p_cea.data .
-    xvlog -nolog "${RTL[@]}" "$ROOT/rtl/clk_gen.v" "$ROOT/rtl/hdmi2udp_top.v" \
+    cp "$ROOT"/rtl/mem/*.mem .
+    xvlog -nolog "${RTL[@]}" "${MJPEG[@]}" "$ROOT/rtl/clk_gen.v" "$ROOT/rtl/hdmi2udp_top.v" \
       "$ROOT/sim/$tb.v" "$VIVADO_BIN/../data/verilog/src/glbl.v" > xvlog.log
     xelab -nolog -debug typical -L unisims_ver -L unisim -L secureip \
       "$tb" glbl -s "${tb}_snap" > xelab.log
   else
-    xvlog -nolog "${RTL[@]}" "$ROOT/sim/$tb.v" > xvlog.log
-    xelab -nolog -debug typical "$tb" -s "${tb}_snap" > xelab.log
+    cp "$ROOT"/rtl/mem/*.mem .
+    xvlog -nolog "${RTL[@]}" "${MJPEG[@]}" "$ROOT/sim/$tb.v" "$VIVADO_BIN/../data/verilog/src/glbl.v" > xvlog.log
+    xelab -nolog -debug typical -L unisims_ver "$tb" glbl -s "${tb}_snap" > xelab.log
   fi
   } || { echo "BUILD FAILED for $tb:"; grep -hE '^(ERROR|CRITICAL)' ./*.log | head -20; fail=1; continue; }
   if [ "${GUI:-0}" = 1 ]; then
@@ -67,6 +77,9 @@ for tb in "${TBS[@]}"; do
   else
     xsim -nolog "${tb}_snap" -R | tee xsim.log | grep -vE '^(INFO|Time resolution|source |# run|# exit)' || true
     grep -q "TEST PASSED" xsim.log || fail=1
+    if [ "$tb" = tb_hdmi_jpeg ]; then          # decode the JPEGs, compare colours
+      python3 -I "$ROOT/scripts/check_jpeg_pcap.py" hdmi_jpeg.pcap --save frames || fail=1
+    fi
   fi
 done
 [ $fail -eq 0 ] && echo "ALL PASSED" || { echo "SOME TESTS FAILED"; exit 1; }
