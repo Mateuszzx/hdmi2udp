@@ -1,43 +1,49 @@
 // -----------------------------------------------------------------------------
-// hdmi2udp_top - Milestone 1: HDMI IN -> dvi2rgb -> rgb2dvi -> HDMI OUT,
-//                plus timing measurement on LEDs / 7-segment / ILA.
+// hdmi2udp_top: HDMI IN -> HDMI OUT passthrough + live MJPEG over gigabit
+// Ethernet (UDP), with timing / link / encoder diagnostics on LEDs and the
+// 7-segment display.
 // Board: Numato Mimas A7 (xc7a50tfgg484-1), V2.0/V3.x (RTL8211E) revision.
 //
-// LEDs
+//   HDMI IN -> dvi2rgb -> [DIP 5: colour bars] -> rgb2dvi -> HDMI OUT
+//                                  |
+//                                  +-> video_to_axis -> rgb_to_yuyv -> mjpegZero
+//                                      -> jpeg_packetizer -> udp_mjpeg_streamer
+//                                      -> rgmii_tx -> RTL8211E (1000 Mb/s)
+//
+// LEDs (LD0..LD7)
 //   0  sys heartbeat, 1 Hz (clk_sys from MMCM)  -> clocks/bitstream alive
 //   1  MMCM locked
 //   2  dvi2rgb pLocked (TMDS clock recovered)
 //   3  pixel-clock heartbeat, 1 Hz at 74.25 MHz -> rate tells you the pixel clock
 //   4  sticky: VSync seen since reset
 //   5  valid video (>= 2 complete frames, still arriving)
-//   6  timing == 1280x720 (1650x750 total)
+//   6  timing == 1280x720 (1650x750 total) - the encoder runs only then
 //   7  HPD driven to the source
-// DIP SW[2:0]: 7-segment select (see hdmi_monitor.v)
-// DIP SW[3]  : raw mode - show measurements even when frames aren't valid
-// DIP SW[5]  : 7-segment page 2: per-channel TMDS link diagnostics
-//              (link errors/s per channel, eye width, see hdmi_monitor.v)
-// DIP SW[4]  : HDMI OUT shows internal 720p colour bars instead of the input
-//              (clocked by the recovered PixelClk, so a source must be present).
-//              Separates input-side from output-side problems.
-// DIP SW[6]  : Ethernet source: OFF = LIVE - the HDMI OUT picture (input or
-//              DIP-5 colour bars) JPEG-encoded by mjpegZero, ON = test ROM
-// Ethernet     : MJPEG as UDP broadcast to port 5000, 1000 Mb/s RGMII
-//              (RTL8211E, TXC +90 deg - verified on the board), raw JPEG
-//              bytes per datagram. Receive with scripts/mjpeg_udp_rx.py.
-//              Live: one JPEG per 1280x720 input frame (60 fps at 720p60);
-//              frames are only encoded while the input timing is 1280x720
-//              (LED 6) or the DIP-5 test pattern is on.
-//              Test ROM: pre-compressed sequence (rtl/mem/test_mjpeg*.mem,
-//              scripts/make_test_mjpeg.py), each picture ETH_FRAME_REP times.
-// DIP SW[7]  : test-ROM stream rate: OFF = 60 fps, ON = 100 fps
-// Reset button: resets everything and pulses HPD low for HPD_LOW_CYC, which
-//               makes the Pi re-read the EDID.
 //
-// Requires (as plain RTL, see §3 option B of the getting-started doc):
-//   ip/vivado-library/ip/dvi2rgb/src/*.vhd  (+ dgl_720p_cea.data, dvi2rgb.xdc)
-//     except dvi2rgb.vhd / TMDS_Decoder.vhd: use the patched copies in
-//     rtl/vendor/ (same entity names, extra debug ports)
-//   ip/vivado-library/ip/rgb2dvi/src/*.vhd  (+ rgb2dvi.xdc)
+// DIP switches, numbered as printed on the board (DIP n = sw[n-1], ON = 1)
+//   DIP 1-3  7-segment setting 0..7 (DIP 3 = MSB, see hdmi_monitor.v)
+//   DIP 4    raw mode: show values even without valid frames;
+//            on the diagnostics page: strict symbol counts / encoder counters
+//   DIP 5    HDMI OUT (and the live JPEG stream) show internal 720p colour
+//            bars instead of the input (clocked by the recovered PixelClk,
+//            so a source must be present)
+//   DIP 6    7-segment diagnostics page (TMDS link + MJPEG path)
+//   DIP 7    Ethernet source: OFF = live HDMI picture, ON = test ROM
+//   DIP 8    test-ROM frame rate: OFF = 60 fps, ON = 100 fps
+// Reset button: resets everything and pulses HPD low for HPD_LOW_CYC, which
+//               makes the source re-read the EDID.
+//
+// Ethernet: UDP broadcast 192.168.1.128:5000 -> 255.255.255.255:5000, raw JPEG
+//           bytes per datagram (<= 1400). Receive with scripts/mjpeg_udp_rx.py.
+//           Live: one JPEG (quality ENC_QUALITY, 4:2:2) per 1280x720 input
+//           frame. Test ROM: rtl/mem/test_mjpeg*.mem (scripts/make_test_mjpeg.py),
+//           each picture ETH_FRAME_REP times.
+//
+// Third-party sources (fetched by scripts/setup.sh, not in git):
+//   ip/vivado-library/ip/dvi2rgb/src, rgb2dvi/src  (Digilent; dvi2rgb.vhd,
+//     TMDS_Decoder.vhd, TMDS_Clocking.vhd replaced by the patched copies in
+//     rtl/vendor/ - same entity names, extra debug ports / MMCM bandwidth)
+//   ip/mjpegZero/rtl  (Apache-2.0 + Commons Clause: non-commercial only)
 // -----------------------------------------------------------------------------
 `default_nettype none
 module hdmi2udp_top #(
@@ -54,7 +60,7 @@ module hdmi2udp_top #(
     parameter integer ETH_ROM_DEPTH  = 131072,
     parameter integer ETH_FRAME_CYC  = 125_000_000 / 60,    // 60 fps
     parameter integer ETH_FRAME_REP  = 12,                  // 12 x 5 pictures = 1 s loop
-    parameter integer ETH_ALT_CYC    = 125_000_000 / 100,   // DIP 8 ON: 100 fps
+    parameter integer ETH_ALT_CYC    = 125_000_000 / 100,   // DIP 8 ON: 100 fps (test ROM)
     parameter integer ETH_ALT_REP    = 20,                  // still a 1 s loop
     parameter integer ENC_W          = 1280,                // live JPEG frame size
     parameter integer ENC_H          = 720,                 //  (= input resolution)
@@ -115,7 +121,7 @@ module hdmi2udp_top #(
     clk_gen u_clk_gen (
         .clk100_in(clk100), .rst(1'b0),
         .clk200(clk200), .clk_sys(clk_sys),
-        .clk125(clk125), .txc_sel(1'b0), .clk125_txc(clk125_txc),   // +90 deg
+        .clk125(clk125), .clk125_txc(clk125_txc),                   // TXC: +90 deg
         .locked(mmcm_locked)
     );
 
@@ -128,10 +134,11 @@ module hdmi2udp_top #(
     reset_sync u_rst_125 (.clk(clk125),  .arst(arst), .rst(rst_125));
 
     // ======================= HDMI receiver ==================================
-    (* mark_debug = "true" *) wire [23:0] vid_pData;   // {R, B, G} !
-    (* mark_debug = "true" *) wire        vid_pVDE;
-    (* mark_debug = "true" *) wire        vid_pHSync;
-    (* mark_debug = "true" *) wire        vid_pVSync;
+    // (add (* mark_debug = "true" *) to these or to pix_meas for an ILA)
+    wire [23:0] vid_pData;              // {R, B, G} - Digilent's order!
+    wire        vid_pVDE;
+    wire        vid_pHSync;
+    wire        vid_pVSync;
     wire        PixelClk;
     wire        pLocked;
     wire        sda_i, sda_o, sda_t, scl_i, scl_o, scl_t;
@@ -198,7 +205,7 @@ module hdmi2udp_top #(
     wire rst_pix;
     reset_sync u_rst_pix (.clk(PixelClk), .arst(~pLocked), .rst(rst_pix));
 
-    // ======================= test pattern (DIP SW[4]) =======================
+    // ======================= test pattern (DIP 5) ============================
     wire        pat_sel;
     wire        pat_de, pat_hs, pat_vs;
     wire [23:0] pat_rgb;                // {R,G,B}
@@ -258,7 +265,7 @@ module hdmi2udp_top #(
 
     wire st_locked, st_present, st_saw_vsync, st_timing_ok;
     wire [49:0] enc_diag_sys;           // MJPEG path diagnostics (see enc_diag.v)
-    (* mark_debug = "true" *) wire [229:0] pix_meas;
+    wire [229:0] pix_meas;              // raw measurements (ILA only)
 
     hdmi_monitor #(
         .SYS_HZ(SYS_HZ), .FPS_GATE_CYC(FPS_GATE_CYC), .PCLK_GATE_CYC(PCLK_GATE_CYC),
@@ -280,7 +287,7 @@ module hdmi2udp_top #(
         .pix_meas(pix_meas)
     );
 
-    // ======================= Ethernet: MJPEG test stream ====================
+    // ======================= Ethernet: MJPEG over UDP =======================
     // PHY reset (straps are re-sampled on release), then a pause, then data.
     localparam integer ER_W = $clog2(ETH_RST_CYC + ETH_WAIT_CYC + 1);
     reg [ER_W-1:0] eth_cnt  = {ER_W{1'b0}};
@@ -319,13 +326,13 @@ module hdmi2udp_top #(
     );
 
     wire [7:0]  j_tdata;
-    wire        j_tvalid, j_tlast, enc_enabled;
+    wire        j_tvalid, j_tlast;
     mjpeg_encoder #(.IMG_W(ENC_W), .IMG_H(ENC_H), .QUALITY(ENC_QUALITY)) u_enc (
         .clk(clk125), .rst(rst_125),
         .s_tdata(v_tdata), .s_tvalid(v_tvalid), .s_tready(v_tready),
         .s_tlast(v_tlast), .s_tuser(v_tuser),
         .m_tdata(j_tdata), .m_tvalid(j_tvalid), .m_tlast(j_tlast),
-        .enabled(enc_enabled)
+        .enabled()
     );
 
     wire        pk_valid, pk_last, pk_pop, pb_pop, p_ovf;

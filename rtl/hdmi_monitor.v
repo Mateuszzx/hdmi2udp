@@ -3,18 +3,18 @@
 // LEDs / 7-segment display. Vendor-IP-free so it can be simulated on its own.
 //
 //   pixel domain : timing_meter (counts on PixelClk)
-//   CDC          : cdc_bus_handshake  pix -> sys  (one 100-bit snapshot)
+//   CDC          : cdc_bus_handshake  pix -> sys  (one 230-bit snapshot)
 //   sys domain   : measurement gates (1 s, 100 us), staleness watchdog,
 //                  display select / BCD / 7-seg mux, status flags
 //
-// Display (sel = DIP switches [2:0]):
+// Display (sel = DIP 1-3, DIP 3 = MSB; see hdmi2udp_top.v):
 //   0 fps        1 h_active   2 v_active   3 h_total
 //   4 v_total    5 pixel clock in MHz ("74.25")
 //   6 h_sync     7 link errors per second (lines with a wrong DE width;
 //                  0 = clean TMDS input, > 0 = bit errors on HDMI IN)
 //   "----" = no pixel clock lock / no valid frames / value > 9999.
 //
-// Diagnostics page (page = 1, DIP switch 6), shown whenever the clock is locked:
+// Diagnostics page (page = 1, DIP 6), shown whenever the clock is locked:
 //   0 link errors/s, channel 0 (blue + syncs)  - real bit errors, see
 //   1 link errors/s, channel 1 (green)           tmds_link_diag.v
 //   2 link errors/s, channel 2 (red)

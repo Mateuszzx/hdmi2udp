@@ -1,3 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// Commons Clause v1.0 applies - commercial use requires written permission. Contact: hello@bard0.com
+// Copyright (c) 2026 Leonardo Capossio - bard0 design
+//
+// Derived from mjpegZero rtl/rgb_to_ycbcr.v (same arithmetic, constants and
+// YUYV packing). MODIFIED for hdmi2udp: re-pipelined into 4 stages (separate
+// multiply and sum stages) and renamed; output is bit-identical to the
+// original (checked by sim/tb_rgb_to_yuyv.v).
 // -----------------------------------------------------------------------------
 // rgb_to_yuyv: RGB -> YUYV (4:2:2) AXI4-Stream converter for mjpegZero's
 // native YUYV input. Same arithmetic, bit for bit, as mjpegZero's

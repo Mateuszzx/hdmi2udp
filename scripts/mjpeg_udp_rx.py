@@ -11,6 +11,9 @@ header). Frames are cut at the JPEG markers SOI (FF D8) ... EOI (FF D9).
                 --ref build/test_mjpeg                      # check against reference frames
 
 Alternative without this script:  ffplay -f mjpeg -fflags nobuffer udp://0.0.0.0:5000
+
+Stats line: "broken" = frames whose EOI never arrived (a new SOI came first),
+i.e. bytes lost between the encoder and this socket. --save writes every frame.
 """
 import argparse, os, socket, struct, sys, time
 

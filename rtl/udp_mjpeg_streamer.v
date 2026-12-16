@@ -6,10 +6,12 @@
 //            frame (frames listed in IDX_FILE) is split into UDP datagrams of
 //            up to MAX_PAYLOAD bytes.
 //  live = 1: jpeg_packetizer. Each descriptor (length, last-of-frame) becomes
-//            one datagram; its bytes are popped from the packetizer's FIFO. The payload is the raw
-// JPEG byte stream (no extra header), so a receiver just concatenates the
-// datagrams and cuts frames at the JPEG SOI (FF D8) / EOI (FF D9) markers -
-// "ffplay -f mjpeg udp://..." works as-is.
+//            one datagram; its bytes are popped from the packetizer's FIFO.
+//            Sent as soon as they are ready (the encoder sets the frame rate).
+//
+// The payload is the raw JPEG byte stream (no extra header), so a receiver
+// just concatenates the datagrams and cuts frames at the JPEG SOI (FF D8) /
+// EOI (FF D9) markers - "ffplay -f mjpeg udp://..." works as-is.
 //
 // Packet on the wire: preamble(7) SFD | Ethernet(14) | IPv4(20, DF, TTL 64,
 // header checksum) | UDP(8, checksum 0 = unused, legal for IPv4) | payload |

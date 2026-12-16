@@ -1,64 +1,252 @@
-# hdmi2udp — Mimas A7, milestone 1 (HDMI IN → HDMI OUT + timing meter)
+# hdmi2udp — HDMI → MJPEG → UDP on a Numato Mimas A7
 
-See `Mimas_A7_getting_started_HDMI_capture.md` for the full plan.
+Captures 1280×720p60 HDMI on a Numato Mimas A7 (Artix-7 `xc7a50tfgg484-1`, RTL8211E PHY),
+passes it through to HDMI OUT, JPEG-encodes every frame in the FPGA and streams it over
+gigabit Ethernet as UDP to a PC: 720p at 60 fps, roughly 25–100 Mbit/s depending on the content.
+
+```
+HDMI IN ─ dvi2rgb ─┬─[DIP 5: colour bars]─ rgb2dvi ─ HDMI OUT
+                   │
+                   └─ video_to_axis ─ rgb_to_yuyv ─ mjpegZero (Q90, 4:2:2)
+                        ─ jpeg_packetizer ─ udp_mjpeg_streamer ─ rgmii_tx ─ RTL8211E ─ PC
+```
+
+The original plan and board bring-up notes are in `Mimas_A7_getting_started_HDMI_capture.md`.
+
+## Quick start
+
+```bash
+scripts/setup.sh                                   # once: fetch ip/ at pinned commits, generate rtl/mem/
+cd build && ~/Xilinx/2026.2/Vivado/bin/vivado -mode batch -nojournal -log build.log \
+    -source ../scripts/build.tcl                   # -> build/hdmi2udp_top.bit (~15 min)
+```
+The build prints `BUILD DONE WNS=… WHS=…`. If timing fails it prints `BUILD FAILED: TIMING`
+and writes `hdmi2udp_top_TIMING_FAILED.bit` instead, so `hdmi2udp_top.bit` is always a
+design that met timing.
+
+**Program over JTAG** (temporary, until power-off): Vivado Hardware Manager → program
+`build/hdmi2udp_top.bit`.
+
+**Write to the configuration flash** (loads at every power-up; replaces Numato's demo):
+```bash
+~/Xilinx/2026.2/Vivado/bin/vivado -mode batch -nojournal -nolog \
+    -source scripts/program_flash.tcl -tclargs build/hdmi2udp_top.bit
+```
+The board's N25Q128A is listed in Vivado 2026.2 as `mt25ql128-spi-x1_x2_x4`. Add `mcs-only`
+after the bitstream to only create `build/hdmi2udp_top.mcs`.
+
+**Vivado project instead of the batch build:** open `hdmi2udp.xpr`, run
+`source scripts/add_sources.tcl` in the Tcl console, then *Reset Synthesis Run* →
+*Generate Bitstream*. Reset the synthesis run after source changes; Vivado sometimes
+re-uses a stale synthesis result.
+
+### PC side (once)
+The stream is a UDP broadcast from `192.168.1.128:5000` to `255.255.255.255:5000`, so the
+wired port needs an address in `192.168.1.0/24`, and the firewall must let it in:
+```bash
+nmcli con add type ethernet ifname enp8s0 con-name fpga ipv4.method manual \
+    ipv4.addresses 192.168.1.100/24 ipv6.method ignore
+nmcli con up fpga
+sudo ufw allow in on enp8s0 to any port 5000 proto udp
+```
+
+### Receive
+```bash
+python3 scripts/mjpeg_udp_rx.py              # window + stats once per second
+python3 scripts/mjpeg_udp_rx.py --no-show    # stats only
+python3 scripts/mjpeg_udp_rx.py --save dir   # also write every frame as .jpg
+ffplay -f mjpeg -framerate 60 -fflags nobuffer -flags low_delay udp://0.0.0.0:5000
+```
+Several receivers can listen at the same time. In the stats line, `broken` counts frames
+whose end marker never arrived.
+
+**Source:** send 1280×720 @ 60 Hz. A PC works cleanly. A Raspberry Pi 5 causes
+content-dependent TMDS bit errors on this board (see the link diagnostics below).
+If colours look orange, check the source PC's *Night Light*: it tints the HDMI signal itself.
+
+## Board controls
+
+DIP switches are numbered as printed on the board; ON = 1. Settings 0–7 are selected with
+DIP 1–3 (DIP 3 is the most significant bit).
+
+| DIP | Function |
+|---|---|
+| 1–3 | 7-segment setting 0–7 |
+| 4 | raw mode: show values even without valid frames; on the diagnostics page it selects strict symbol counts and the encoder counters |
+| 5 | colour bars on HDMI OUT **and** in the live stream (needs a source for the pixel clock) |
+| 6 | diagnostics page |
+| 7 | Ethernet source: OFF = live HDMI, ON = built-in test sequence |
+| 8 | test-sequence frame rate: OFF = 60 fps, ON = 100 fps |
+
+**Reset button:** resets everything and holds HPD low for 0.5 s, so the source re-reads the EDID.
+
+| LED | Meaning |
+|---|---|
+| 0 | 1 Hz heartbeat, system clock |
+| 1 | MMCM locked |
+| 2 | HDMI clock recovered (`pLocked`) |
+| 3 | 1 Hz heartbeat from the pixel clock (1 Hz only at 74.25 MHz) |
+| 4 | VSync seen (sticky) |
+| 5 | valid video (≥ 2 full frames, still arriving) |
+| 6 | timing is 1280×720 / 1650×750; **the encoder only runs while this is on** (or DIP 5) |
+| 7 | HPD driven high |
+
+### 7-segment display
+`----` means no lock, no valid frames, or a value above 9999.
+
+| Setting | Main page (DIP 6 OFF) | Expected | Diagnostics page (DIP 6 ON) | … with DIP 4 ON |
+|---|---|---|---|---|
+| 0 | fps | `60` | link errors/s, ch 0 (blue) | strict symbol violations/s, ch 0 |
+| 1 | active width | `1280` | link errors/s, ch 1 (green) | strict, ch 1 |
+| 2 | active height | `720` | link errors/s, ch 2 (red) | strict, ch 2 |
+| 3 | total width | `1650` | eye width ch 0 (IDELAY taps) | overflow flags `v p` (video FIFO, packet buffer) |
+| 4 | total height | `750` | eye width ch 1 | frames without EOI at the encoder output |
+| 5 | pixel clock MHz | `74.25` | eye width ch 2 | frames without EOI sent to Ethernet |
+| 6 | hsync width | `40` | alignment errors `r g b` | encoder frames/s (`60`) |
+| 7 | lines/s with a wrong width | `0` | clock lock losses | peak packet-buffer fill, KB (of 32) |
+
+How to read the diagnostics:
+- **Link errors** count real TMDS bit errors and should be 0.
+- **Strict violations** can be high even on a clean link: some sources (the Pi 5) don't follow
+  the strict DVI encoding rules.
+- **Eye width:** one bit is about 17 taps; more than 8 is comfortable.
+- **Encoder counters** are cumulative since reset:
+  - setting 4 > 0: the encoder itself produced a broken frame;
+  - setting 4 = 0 but setting 5 > 0: bytes were lost in the packet path.
+
+## Simulation
+
+```bash
+scripts/sim.sh                 # all unit testbenches (a few minutes)
+scripts/sim.sh tb_top          # full chain with real dvi2rgb/rgb2dvi + UNISIM (~8 min)
+GUI=1 scripts/sim.sh tb_top    # with waveforms
+```
+Every testbench is self-checking and prints `TEST PASSED` / `TEST FAILED`; `sim.sh` ends
+with `ALL PASSED` or `SOME TESTS FAILED`.
+
+| Testbench | Checks |
+|---|---|
+| `tb_bin2bcd` | binary → BCD, exhaustive |
+| `tb_cdc_bus_handshake` | multi-bit clock-domain crossing |
+| `tb_timing_meter` | timing measurement, both sync polarities, glitch rejection |
+| `tb_tmds_link_diag` | TMDS symbol checker vs. a reference DVI encoder, error injection per channel |
+| `tb_hdmi_monitor` | every 7-segment setting on both pages |
+| `tb_udp_mjpeg` | every Ethernet/IP/UDP field + FCS, ROM payload, both frame rates; writes a `.pcap` |
+| `tb_enc_diag` | JPEG marker checkers, fps, peak level |
+| `tb_rgb_to_yuyv` | bit-identical to mjpegZero's own converter (200k random pixels, backpressure) |
+| `tb_hdmi_jpeg` | video → encoder → packetizer → UDP; the JPEGs are decoded and the colour bars checked |
+| `tb_top` | whole design: TMDS in → measurement, passthrough pixels, link diagnostics, live JPEG frames over Ethernet |
+
+For `tb_top`, `sim.sh` compiles two simulation-only patched copies of Digilent files; the
+originals and the synthesized design are untouched:
+- `TMDS_Decoder`: the blank-search timeout is cut from 50 ms to 5 µs;
+- `ChannelBond`: the FIFO pointers wrap explicitly (synthesis wraps them silently, but the
+  simulator flags a range error).
+
+Offline check of a simulated stream:
+`python3 scripts/mjpeg_udp_rx.py --pcap sim_build/tb_udp_mjpeg/udp_mjpeg.pcap --ref build/test_mjpeg --repeat 2`.
+
+## Repository layout
 
 ```
 rtl/
-  hdmi2udp_top.v       top: clk_gen + dvi2rgb + rgb2dvi loopback + hdmi_monitor + LEDs
-  clk_gen.v            MMCME2_BASE 100 MHz -> 200 MHz (RefClk) + 100 MHz (sys)
-  hdmi_monitor.v       timing_meter + CDC + gates + 7-seg display + status flags
-  timing_meter.v       h/v active/total/sync, sync polarity, fps, pixel clock
-  video_timing_gen.v   CEA raster + colour bars (TB stimulus, later a test source)
-  cdc_bus_handshake.v  multi-bit CDC (req/ack toggle handshake)
-  seven_seg_mux.v, bin2bcd.v, heartbeat.v, sync_bit.v, reset_sync.v
-sim/                   self-checking testbenches (print TEST PASSED / FAILED)
+  hdmi2udp_top.v        top level (board controls documented in its header)
+  clk_gen.v             MMCM: 200 MHz (IDELAY ref), 100 MHz (system), 125 MHz + 125 MHz/+90° (RGMII)
+  hdmi_monitor.v        timing_meter + tmds_link_diag + CDC + 7-segment pages + status flags
+  timing_meter.v        h/v active/total/sync, polarity, fps, pixel clock, line-width errors
+  tmds_link_diag.v      per-channel TMDS link errors (tmds_symbol_check.v)
+  video_timing_gen.v    CEA 720p raster + colour bars (DIP 5 pattern, TB stimulus)
+  video_to_axis.v       DE-framed video -> AXI-Stream frames, async FIFO to 125 MHz
+  rgb_to_yuyv.v         pipelined RGB -> YUYV (bit-identical to mjpegZero's, meets 125 MHz)
+  mjpeg_encoder.v       mjpegZero wrapper (lite mode, YUYV input, AXI-Lite enable)
+  jpeg_packetizer.v     JPEG bytes -> 32 KB FIFO + packet descriptors (<= 1400 B)
+  udp_mjpeg_streamer.v  Ethernet/IPv4/UDP framing + CRC32; live packets or test ROM
+  rgmii_tx.v            GMII -> RGMII DDR outputs, forwarded TXC
+  enc_diag.v            MJPEG path health counters for the display
+  async_fifo.v, sync_fifo.v, cdc_bus_handshake.v, sync_bit.v, reset_sync.v,
+  seven_seg_mux.v, bin2bcd.v, heartbeat.v
+  vendor/               patched Digilent dvi2rgb / TMDS_Decoder / TMDS_Clocking
+                        (debug outputs, selectable MMCM bandwidth; changes marked HDMI2UDP PATCH)
+  mem/                  test-ROM images (generated, git-ignored)
+sim/                    testbenches (above)
 constraints/mimas_a7_m1.xdc
-ip/vivado-library/     sparse clone of Digilent vivado-library (dvi2rgb, rgb2dvi src only)
 scripts/
-  sim.sh               xsim runner: all unit TBs, or `scripts/sim.sh tb_top`
-  build.tcl            non-project batch build -> build/hdmi2udp_top.bit
-  add_sources.tcl      adds everything to the existing hdmi2udp.xpr
+  setup.sh              fetch ip/ (pinned commits) + generate rtl/mem/
+  build.tcl             non-project batch build -> build/hdmi2udp_top.bit
+  add_sources.tcl       add everything to hdmi2udp.xpr
+  program_flash.tcl     write a bitstream to the configuration flash
+  sim.sh                xsim runner
+  mjpeg_udp_rx.py       PC receiver / viewer / offline pcap check
+  make_test_mjpeg.py    generates the test-ROM JPEG sequence
+  check_jpeg_pcap.py    decodes JPEGs from a simulation pcap and checks the colour bars
+ip/                     third-party, not in git (scripts/setup.sh):
+  vivado-library/       Digilent dvi2rgb + rgb2dvi (sparse checkout)
+  mjpegZero/            JPEG encoder
 ```
 
-## Simulate
-```bash
-scripts/sim.sh               # tb_bin2bcd, tb_cdc_bus_handshake, tb_timing_meter, tb_hdmi_monitor
-scripts/sim.sh tb_top        # full chain with real dvi2rgb/rgb2dvi + UNISIM (slower)
-GUI=1 scripts/sim.sh tb_top  # same, with waveforms
-```
-`tb_top` takes ~8 min of wall time. For it, `sim.sh` compiles two **sim-only** patched copies of Digilent files
-(the originals and the synthesized design are untouched): `TMDS_Decoder` blank-search timeout 50 ms → 5 µs, and
-explicit wrap of `ChannelBond`'s FIFO pointers (synthesis wraps them silently; the simulator flags a range error).
+## Design notes
 
-## Clocking note
-clk100 (H4), HDMI RX clock (K4) and the HDMI TX pins share clock region X1Y1, which has one MMCM + one PLL.
-`dvi2rgb` takes the MMCM, `rgb2dvi` the PLL (keep `kClkPrimitive="PLL"`), and `clk_gen`'s MMCM is fed through
-a BUFG so it can sit in another region.
+**Clocking.** The board clock (H4), the HDMI RX clock (K4) and the HDMI TX pins share
+clock region X1Y1, which has one MMCM and one PLL:
+- `dvi2rgb` takes the MMCM (bandwidth `HIGH`, which tracks source jitter better);
+- `rgb2dvi` takes the PLL (keep `kClkPrimitive="PLL"`);
+- `clk_gen`'s MMCM is fed through a BUFG so it can sit in another region.
 
-## Build
-Batch: `cd build && vivado -mode batch -source ../scripts/build.tcl`
-Project GUI: open `hdmi2udp.xpr`, then in the Tcl console `source scripts/add_sources.tcl`.
-(The script disables Numato's full `MimasA7.xdc`, because its port names differ.)
+**Ethernet.**
+- Transmit only, 1000 Mb/s RGMII.
+- The RTL8211E on this board has no internal TX delay, so TXC is driven from a +90° clock.
+  This was verified on the board: 0° loses every frame.
+- No ARP and no UDP checksum (legal for IPv4); the IP header checksum is computed per packet.
+- Live packets are sent as soon as the encoder produces data. The test ROM is paced by a
+  frame timer.
 
-## On the board
-| LED | meaning |
-|---|---|
-| 0 | 1 Hz heartbeat from the 100 MHz system clock |
-| 1 | MMCM locked |
-| 2 | dvi2rgb `pLocked` |
-| 3 | 1 Hz heartbeat from PixelClk (only if the pixel clock is really 74.25 MHz) |
-| 4 | VSync seen (sticky) |
-| 5 | valid video (≥ 2 full frames, still arriving) |
-| 6 | timing is 1280×720 / 1650×750 |
-| 7 | HPD driven high |
+**Encoder throughput.** mjpegZero encodes one 8×8 block per 64 clocks. At 125 MHz, one
+8-line MCU row of 720p 4:2:2 takes 164 µs; the same 8 lines of video arrive in 178 µs.
+The encoder therefore keeps up at 720p60 with about 8 % margin, but needs a 125 MHz clock
+or faster.
 
-DIP SW[2:0] selects the 7-segment readout:
-0 fps · 1 h_active · 2 v_active · 3 h_total · 4 v_total · 5 pixel clock MHz · 6 hsync width · 7 vsync lines.
-Expected for 720p60: `60`, `1280`, `720`, `1650`, `750`, `74.25`, `40`, `5`.
+**Timing.** The design meets timing at 125 MHz with a small margin (setup slack about
++0.3 ns). The 125 MHz ↔ 100 MHz diagnostics crossing has an explicit `set_max_delay
+-datapath_only` constraint in the XDC.
 
-Reset button (S3): resets everything and holds HPD low for 500 ms, so the Pi re-reads the EDID.
+**Resources** (`xc7a50t`): about 3.9k LUTs (12 %), 3.7k FFs, 50.5 of 75 BRAM tiles,
+20 of 120 DSPs.
 
-### Things to verify on the hardware (assumptions in the RTL)
-- 7-seg polarity and digit order: `SEG_ACTIVE_LOW`, `EN_ACTIVE_LOW`, `REVERSE_DIGITS` in `seven_seg_mux`.
-- Reset button polarity: `BTN_ACTIVE_LOW` in `hdmi2udp_top` (default: active-high).
-- DIP switch "on" level: if the readout selection looks inverted, invert `dip_sw` in the top.
+## Credits
+
+This project builds on the work of others:
+
+- **mjpegZero** by **Leonardo Capossio — bard0 design**
+  (https://github.com/lcapossio/mjpegZero, commit `ca146c0`) provides the JPEG encoder core,
+  used unmodified from `ip/mjpegZero/rtl/`.
+  - `rtl/rgb_to_yuyv.v` is derived from its `rtl/rgb_to_ycbcr.v`: re-pipelined for 125 MHz,
+    bit-identical output. It carries the original copyright and licence header.
+  - Licence: Apache-2.0 with the Commons Clause License Condition v1.0. The Software is
+    provided under the License subject to the Commons Clause condition: the License does
+    not grant the right to Sell the Software (provide to third parties, for a fee or other
+    consideration, a product or service whose value derives entirely or substantially from
+    its functionality).
+  - Non-commercial use, research, education and personal projects are permitted.
+  - Commercial licensing: hello@bard0.com.
+- **Digilent** (https://github.com/Digilent/vivado-library, commit `0362ce7`) provides the HDMI
+  receiver `dvi2rgb` and transmitter `rgb2dvi`, and the EDID `dgl_720p_cea.data`.
+  - Copyright (c) 2015 Digilent Incorporated, BSD 3-clause; the repository is MIT.
+  - Three files are used in modified form: `rtl/vendor/dvi2rgb.vhd`, `TMDS_Decoder.vhd`
+    and `TMDS_Clocking.vhd`. They keep Digilent's original headers, and each change is
+    marked `HDMI2UDP PATCH`.
+- **jpeg_open** by lulinchen (https://github.com/lulinchen/jpeg_open) was evaluated as an
+  alternative encoder but not used: no code from it is included.
+- **Numato Lab** provides the Mimas A7 board, schematic and reference constraints. Pin
+  assignments in `constraints/mimas_a7_m1.xdc` follow Numato's `MimasA7.xdc`.
+
+## Limits and licences
+
+- **Input resolution:** only 1280×720 is encoded (`ENC_W`/`ENC_H`). Other resolutions still
+  pass through to HDMI OUT and are measured.
+- **mjpegZero** is Apache-2.0 **with the Commons Clause: non-commercial use only** without
+  the author's permission. Replace or license it before any commercial use.
+- **Digilent vivado-library**: the repository is MIT-licensed, and the dvi2rgb/rgb2dvi
+  source files carry BSD 3-clause headers. Both are permissive. The patched copies in
+  `rtl/vendor/` keep their original headers.
+- **The EDID** (`dgl_720p_cea.data`, from Digilent) advertises a DVI sink with 720p
+  preferred, so sources send plain RGB without HDMI data islands.

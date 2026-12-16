@@ -1,5 +1,8 @@
 # -----------------------------------------------------------------------------
-# Add milestone-1 sources to the already-open Vivado project (hdmi2udp.xpr).
+# Add all hdmi2udp sources to the already-open Vivado project (hdmi2udp.xpr):
+# own RTL, patched Digilent files (rtl/vendor), Digilent dvi2rgb/rgb2dvi,
+# mjpegZero, constraints, and the EDID / test-ROM file paths as generics.
+# Needs scripts/setup.sh to have run once (ip/ and rtl/mem/ are not in git).
 # In the Vivado Tcl console:   source <repo>/scripts/add_sources.tcl
 # Safe to re-run (skips files that are already in the project).
 # -----------------------------------------------------------------------------

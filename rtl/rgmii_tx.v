@@ -3,8 +3,8 @@
 //   rising edge of TXC : TXD = data[3:0], TX_CTL = TX_EN
 //   falling edge of TXC: TXD = data[7:4], TX_CTL = TX_EN xor TX_ER (= TX_EN)
 // Data/control leave ODDRs clocked by clk (0 deg). TXC is forwarded by an ODDR
-// clocked by clk_txc (90 deg shifted, or 0 deg if the PHY adds the delay, see
-// clk_gen), so the PHY samples in the middle of each half bit.
+// clocked by clk_txc (+90 deg, see clk_gen), so the PHY samples in the middle
+// of each half bit.
 // -----------------------------------------------------------------------------
 `default_nettype none
 module rgmii_tx (

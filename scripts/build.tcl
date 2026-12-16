@@ -10,6 +10,16 @@ set digi  [file join $root ip vivado-library ip]
 set out   [file join $root build]
 file mkdir $out
 
+# third-party IP and generated ROM images are not in git: scripts/setup.sh
+foreach f [list [file join $digi dvi2rgb src dvi2rgb.vhd] \
+                [file join $root ip mjpegZero rtl mjpegzero_enc_top.v] \
+                [file join $root rtl mem test_mjpeg.mem]] {
+    if {![file exists $f]} {
+        puts "ERROR: missing $f - run scripts/setup.sh first"
+        exit 1
+    }
+}
+
 set_part xc7a50tfgg484-1
 
 read_verilog [glob [file join $root rtl *.v]]

@@ -1,5 +1,5 @@
 ## =============================================================================
-## Mimas A7 (V2.0/V3.x, RTL8211E) - Milestone 1: HDMI IN -> HDMI OUT passthrough
+## Mimas A7 (V2.0/V3.x, RTL8211E) - hdmi2udp: HDMI IN/OUT, gigabit Ethernet TX
 ## Top: hdmi2udp_top. Pins taken from Numato's MimasA7.xdc (V3.0); port names
 ## shortened. Re-check against the schematic of YOUR revision.
 ## =============================================================================
@@ -73,7 +73,7 @@ set_property -dict {PACKAGE_PIN V17 IOSTANDARD LVCMOS33 SLEW FAST} [get_ports {e
 set_property -dict {PACKAGE_PIN U17 IOSTANDARD LVCMOS33 SLEW FAST} [get_ports {eth_txd[3]}]
 set_property -dict {PACKAGE_PIN T20 IOSTANDARD LVCMOS33 SLEW FAST} [get_ports eth_tx_ctl]
 set_property -dict {PACKAGE_PIN R14 IOSTANDARD LVCMOS33}           [get_ports eth_rst_n]
-# The TX clock/data phase is set by the MMCM (+90 deg, or 0 deg via DIP 7) and
+# The TX clock/data phase is set by the MMCM (+90 deg on TXC) and
 # the ODDRs in the IOBs, not by the router; no output-delay analysis needed.
 set_false_path -to [get_ports {eth_txc eth_txd[*] eth_tx_ctl eth_rst_n}]
 # Unused pins float instead of the default weak pull-down: the RTL8211E's RX

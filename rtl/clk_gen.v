@@ -1,6 +1,8 @@
 // -----------------------------------------------------------------------------
 // clk_gen: 100 MHz board clock -> 200 MHz (dvi2rgb RefClk / IDELAYCTRL)
 //                               -> 100 MHz (system / measurement / display)
+//                               -> 125 MHz (Ethernet data) + 125 MHz +90 deg
+//                                  (RGMII TXC, see below)
 // Plain MMCME2_BASE instead of a Clocking Wizard IP so the project stays
 // re-creatable from sources only. VCO = 100 MHz * 10 = 1000 MHz.
 //
@@ -17,10 +19,9 @@ module clk_gen (
     output wire clk200,
     output wire clk_sys,     // 100 MHz, deskewed vs. nothing - just clean
     output wire clk125,      // 125 MHz, RGMII TX data clock (gigabit Ethernet)
-    // RGMII TXC source: txc_sel = 0 -> 125 MHz shifted 90 deg (2 ns: for a PHY
-    // WITHOUT internal TX delay), 1 -> 0 deg (PHY adds its own 2 ns delay).
-    // BUFGMUX_CTRL switches glitch-free, so txc_sel may be asynchronous.
-    input  wire txc_sel,
+    // RGMII TXC source: 125 MHz shifted +90 deg (= 2 ns). The Mimas A7's
+    // RTL8211E has no internal TX delay, so the FPGA provides it (verified on
+    // the board: 90 deg works, 0 deg loses every frame).
     output wire clk125_txc,
     output wire locked
 );
@@ -70,6 +71,6 @@ module clk_gen (
     BUFG u_bufg_200 (.I(clk200_unbuf),  .O(clk200));
     BUFG u_bufg_sys (.I(clk_sys_unbuf), .O(clk_sys));
     BUFG u_bufg_125 (.I(clk125_unbuf),  .O(clk125));
-    BUFGMUX_CTRL u_bufg_txc (.I0(clk125_90_unbuf), .I1(clk125_unbuf), .S(txc_sel), .O(clk125_txc));
+    BUFG u_bufg_txc (.I(clk125_90_unbuf), .O(clk125_txc));
 endmodule
 `default_nettype wire
