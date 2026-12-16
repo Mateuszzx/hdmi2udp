@@ -65,6 +65,14 @@ module hdmi2udp_top #(
     parameter integer ENC_W          = 1280,                // live JPEG frame size
     parameter integer ENC_H          = 720,                 //  (= input resolution)
     parameter integer ENC_QUALITY    = 90,                  // JPEG quality 1..100
+    // Ethernet addressing. Default: broadcast to everyone on the link. For a
+    // shared switch set ETH_DST_MAC/IP to the PC (scripts/build.tcl reads
+    // HDMI2UDP_DST_MAC / HDMI2UDP_DST_IP from the environment).
+    parameter [47:0]  ETH_SRC_MAC    = 48'h02_00_00_00_00_01,  // locally administered
+    parameter [31:0]  ETH_SRC_IP     = {8'd192, 8'd168, 8'd1, 8'd128},
+    parameter [47:0]  ETH_DST_MAC    = 48'hFF_FF_FF_FF_FF_FF,
+    parameter [31:0]  ETH_DST_IP     = {8'd255, 8'd255, 8'd255, 8'd255},
+    parameter [15:0]  ETH_PORT       = 16'd5000,              // UDP source and destination
     parameter integer ETH_RST_CYC    = 125_000_000 / 50,    // PHY reset low 20 ms
     parameter integer ETH_WAIT_CYC   = 125_000_000 / 10,    // then 100 ms before data
     // TMDS clock-recovery MMCM bandwidth: "HIGH" tracks source jitter better
@@ -352,7 +360,10 @@ module hdmi2udp_top #(
         .MEM_FILE(ETH_MEM_FILE), .IDX_FILE(ETH_IDX_FILE),
         .N_FRAMES(ETH_N_FRAMES), .ROM_DEPTH(ETH_ROM_DEPTH),
         .FRAME_PERIOD_CYC(ETH_FRAME_CYC), .FRAME_REPEAT(ETH_FRAME_REP),
-        .ALT_PERIOD_CYC(ETH_ALT_CYC), .ALT_REPEAT(ETH_ALT_REP)
+        .ALT_PERIOD_CYC(ETH_ALT_CYC), .ALT_REPEAT(ETH_ALT_REP),
+        .SRC_MAC(ETH_SRC_MAC), .DST_MAC(ETH_DST_MAC),
+        .SRC_IP(ETH_SRC_IP), .DST_IP(ETH_DST_IP),
+        .SRC_PORT(ETH_PORT), .DST_PORT(ETH_PORT)
     ) u_streamer (
         .clk(clk125), .rst(rst_125), .enable(eth_go), .alt_rate(eth_100fps),
         .live(eth_live),

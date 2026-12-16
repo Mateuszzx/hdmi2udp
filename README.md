@@ -19,10 +19,11 @@ Requirements:
 - Vivado 2026.2: free edition, Artix-7 device support;
 - git;
 - [uv](https://docs.astral.sh/uv/), which runs the Python tools in their own environment
-  from `pyproject.toml` / `uv.lock`.
+  from `pyproject.toml` / `uv.lock`;
+- for the cocotb tests only: Icarus Verilog 12 (`sudo apt install iverilog`).
 
 ```bash
-scripts/setup.sh                                   # once: fetch ip/ at pinned commits, uv sync, generate rtl/mem/
+scripts/setup.sh                                   # once: fetch ip/, uv sync, rtl/mem/, .env
 cd build && ~/Xilinx/2026.2/Vivado/bin/vivado -mode batch -nojournal -log build.log \
     -source ../scripts/build.tcl                   # -> build/hdmi2udp_top.bit (~15 min)
 ```
@@ -30,10 +31,21 @@ The build prints `BUILD DONE WNS=… WHS=…`. If timing fails it prints `BUILD 
 and writes `hdmi2udp_top_TIMING_FAILED.bit` instead, so `hdmi2udp_top.bit` is always a
 design that met timing.
 
-**Program over JTAG** (temporary, until power-off): Vivado Hardware Manager → program
+**Program over the board's own USB port** (OpenOCD; no Vivado or external JTAG cable):
+```bash
+sudo apt install openocd                  # once
+scripts/program_usb.sh detect             # is the FPGA reachable? changes nothing
+scripts/program_usb.sh sram               # load build/hdmi2udp_top.bit, until power-off
+scripts/program_usb.sh flash              # write it to the boot flash, verify, start it
+```
+Another bitstream can be given as the second argument. Afterwards the script reads the FPGA's
+status register to check that the design started. Numato recommends the DC supply while
+programming. The Vivado routes below need an external cable (e.g. Platform Cable USB II).
+
+**Program over JTAG with Vivado** (temporary, until power-off): Vivado Hardware Manager → program
 `build/hdmi2udp_top.bit`.
 
-**Write to the configuration flash** (loads at every power-up; replaces Numato's demo):
+**Write to the configuration flash with Vivado** (loads at every power-up; replaces Numato's demo):
 ```bash
 ~/Xilinx/2026.2/Vivado/bin/vivado -mode batch -nojournal -nolog \
     -source scripts/program_flash.tcl -tclargs build/hdmi2udp_top.bit
@@ -51,9 +63,29 @@ Then open `hdmi2udp.xpr` and run *Generate Bitstream*.
 - After source changes, use *Reset Synthesis Run*; Vivado sometimes re-uses a stale
   synthesis result.
 
+**Network settings** live in `.env` (git-ignored), which `scripts/setup.sh` creates from
+`.env.example`. `build.tcl`, `add_sources.tcl` and `mjpeg_udp_rx.py` read it; an environment
+variable with the same name overrides a value. A change to the FPGA addresses needs a new
+bitstream (in the Vivado project: re-source `scripts/add_sources.tcl`, then *Reset Synthesis
+Run*).
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `HDMI2UDP_SRC_IP` | `192.168.1.128` | the FPGA's address (no DHCP, no ARP replies) |
+| `HDMI2UDP_PORT` | `5000` | UDP source and destination port; also the receiver's default |
+| `HDMI2UDP_DST_IP` | empty | the PC's address; empty together with `DST_MAC` = broadcast |
+| `HDMI2UDP_DST_MAC` | empty | the PC's wired MAC, or `auto` = read from `HDMI2UDP_PC_IFACE` on the build machine |
+| `HDMI2UDP_PC_IFACE` | `enp8s0` | interface for `auto` |
+
+Use unicast on a shared switch, so only the PC gets the stream, for example
+`HDMI2UDP_DST_IP=192.168.1.5` and `HDMI2UDP_DST_MAC=auto`. The switch must be gigabit: the
+design has no 10/100 mode. The build log shows the result, e.g.
+`hdmi2udp Ethernet: unicast to 192.168.1.5 (…)`.
+
 ### PC side (once)
-The stream is a UDP broadcast from `192.168.1.128:5000` to `255.255.255.255:5000`, so the
-wired port needs an address in `192.168.1.0/24`, and the firewall must let it in:
+By default the stream is a UDP broadcast from `192.168.1.128:5000` to
+`255.255.255.255:5000` (or unicast to the PC, see above). The wired port needs an address in
+`192.168.1.0/24`, and the firewall must let it in:
 ```bash
 nmcli con add type ethernet ifname enp8s0 con-name fpga ipv4.method manual \
     ipv4.addresses 192.168.1.100/24 ipv6.method ignore
@@ -154,7 +186,31 @@ originals and the synthesized design are untouched:
 - `ChannelBond`: the FIFO pointers wrap explicitly (synthesis wraps them silently, but the
   simulator flags a range error).
 
-Offline check of a simulated stream:
+### cocotb tests (Icarus Verilog)
+
+A second, faster test suite in Python ([cocotb](https://www.cocotb.org/) 2.x, installed by
+`uv sync` as a dev dependency) runs on the open-source Icarus simulator, so it needs no
+Vivado:
+```bash
+uv run pytest tests/                # all, ~15 s
+uv run pytest tests/ -k chain -s    # one test, with its log
+WAVES=1 uv run pytest tests/ -k streamer   # also dump waveforms (.fst in sim_build/cocotb/)
+```
+
+| Test | Checks |
+|---|---|
+| `rgb_to_yuyv` | against a Python JFIF model, 20k random pixels with random valid/ready stalls |
+| `tmds_symbol_check` | all 1024 10-bit symbols against a Python DVI encoder (464 legal) |
+| `jpeg_packetizer` | random frames (1–1000 bytes, random gaps) split into packets and reassembled; sticky overflow at capacity |
+| `udp_mjpeg_streamer` (+ `_unicast`) | every packet parsed (preamble, FCS, IPv4 checksum, lengths, addresses); ROM frames identical to the ROM file; live packets unchanged; the second run uses unicast addresses and another port |
+| `mjpeg_chain` | video → `video_to_axis` → `rgb_to_yuyv` → mjpegZero; every JPEG complete, decoded with Pillow, PSNR equal to Pillow's own Q90 4:2:2 encoding |
+
+The Python models are in `tests/models.py`. `tb_top` stays on xsim: it needs VHDL and
+Xilinx primitives that Icarus cannot simulate.
+
+### Offline check of a simulated stream
+
+
 `uv run scripts/mjpeg_udp_rx.py --pcap sim_build/tb_udp_mjpeg/udp_mjpeg.pcap --ref build/test_mjpeg --repeat 2`.
 
 ## Repository layout
@@ -179,23 +235,30 @@ rtl/
   vendor/               patched Digilent dvi2rgb / TMDS_Decoder / TMDS_Clocking
                         (debug outputs, selectable MMCM bandwidth; changes marked HDMI2UDP PATCH)
   mem/                  test-ROM images (generated, git-ignored)
-sim/                    testbenches (above)
+sim/                    xsim testbenches (above)
+tests/                  cocotb tests: test_hdl.py (pytest runner), cocotb_*.py, models.py,
+                        hdl/jpeg_chain_top.v (encoder-chain wrapper)
 constraints/mimas_a7_m1.xdc
 scripts/
-  setup.sh              fetch ip/ (pinned commits), uv sync, generate rtl/mem/
+  setup.sh              fetch ip/ (pinned commits), uv sync, generate rtl/mem/, create .env
+  eth_config.tcl        reads .env -> Ethernet generics (used by build.tcl, add_sources.tcl)
   create_project.tcl    create hdmi2udp.xpr (Vivado GUI flow)
   build.tcl             non-project batch build -> build/hdmi2udp_top.bit
   add_sources.tcl       add everything to hdmi2udp.xpr
-  program_flash.tcl     write a bitstream to the configuration flash
+  program_usb.sh        program FPGA or flash over the board's USB (OpenOCD)
+  bit2bin.py            .bit -> raw flash image, checks the part (used by program_usb.sh)
+  program_flash.tcl     write a bitstream to the configuration flash (Vivado + JTAG cable)
   sim.sh                xsim runner
   mjpeg_udp_rx.py       PC receiver / viewer / offline pcap check
   make_test_mjpeg.py    generates the test-ROM JPEG sequence
   check_jpeg_pcap.py    decodes JPEGs from a simulation pcap and checks the colour bars
-pyproject.toml, uv.lock Python tools' dependencies (uv)
+pyproject.toml, uv.lock Python tools' and test dependencies (uv)
+.env.example            network settings template (copied to the git-ignored .env)
 LICENSE                 Apache-2.0 (own code; third-party licences: see "Licence")
 ip/                     third-party, not in git (scripts/setup.sh):
   vivado-library/       Digilent dvi2rgb + rgb2dvi (sparse checkout)
   mjpegZero/            JPEG encoder
+  bscan_spi/            JTAG-to-SPI proxy for flashing over USB
 ```
 
 ## Design notes
@@ -271,6 +334,7 @@ hdmi2udp's own code is licensed under the **Apache License, Version 2.0**; see
 |---|---|---|
 | `ip/vivado-library/` | Digilent vivado-library: `dvi2rgb`, `rgb2dvi`, the EDID | Repository MIT; the dvi2rgb/rgb2dvi source files carry BSD 3-clause headers |
 | `ip/mjpegZero/` | mjpegZero by Leonardo Capossio — bard0 design | Apache-2.0 with the Commons Clause v1.0 |
+| `ip/bscan_spi/` | JTAG-to-SPI proxy bitstream, https://github.com/quartiq/bscan_spi_bitstreams (QUARTIQ GmbH) | MIT |
 
 Python packages installed by `uv sync` (see `uv.lock`):
 - numpy: BSD 3-clause;

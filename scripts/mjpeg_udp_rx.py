@@ -78,9 +78,26 @@ def pcap_payloads(path, port):
             yield pkt[42:42 + ulen - 8]
 
 
+def default_port():
+    """HDMI2UDP_PORT from the environment, else from <repo>/.env, else 5000."""
+    if os.environ.get("HDMI2UDP_PORT"):
+        return int(os.environ["HDMI2UDP_PORT"])
+    env = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".env")
+    try:
+        with open(env) as f:
+            for line in f:
+                k, sep, v = line.strip().partition("=")
+                if sep and k.strip() == "HDMI2UDP_PORT" and v.strip().strip("'\""):
+                    return int(v.strip().strip("'\""))
+    except OSError:
+        pass
+    return 5000
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--port", type=int, default=5000)
+    ap.add_argument("--port", type=int, default=default_port(),
+                    help="UDP port (default: HDMI2UDP_PORT from .env, else 5000)")
     ap.add_argument("--pcap", help="read a pcap file instead of the network")
     ap.add_argument("--ref", help="directory with reference frame_N.jpg (offline check)")
     ap.add_argument("--repeat", type=int, default=1, help="offline check: each reference frame is sent N times")

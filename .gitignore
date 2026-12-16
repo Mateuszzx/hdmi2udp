@@ -23,3 +23,5 @@ ip/
 # Python (uv)
 .venv/
 __pycache__/
+# local settings (template: .env.example)
+.env
