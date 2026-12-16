@@ -12,3 +12,14 @@ build/
 *.str
 *.mem
 *.pyc
+# Vivado project (re-create with scripts/create_project.tcl) and local state
+*.xpr
+*.srcs/
+vivado_featurestore.json
+*.mcs
+*.prm
+# third-party IP, fetched by scripts/setup.sh
+ip/
+# Python (uv)
+.venv/
+__pycache__/

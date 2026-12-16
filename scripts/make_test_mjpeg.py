@@ -32,6 +32,7 @@ except OSError:
 W, H, N = args.width, args.height, args.frames
 blob, idx = bytearray(), []
 os.makedirs(os.path.join(root, "build", "test_mjpeg"), exist_ok=True)
+os.makedirs(os.path.join(root, "rtl", "mem"), exist_ok=True)
 for f in range(N):
     im = Image.new("RGB", (W, H))
     d = ImageDraw.Draw(im)

@@ -10,11 +10,13 @@ set root [file normalize [file join [file dirname [info script]] ..]]
 set digi [file join $root ip vivado-library ip]
 
 proc add_if_missing {fileset files} {
+    set new {}
     foreach f $files {
         if {[llength [get_files -quiet -of_objects [get_filesets $fileset] $f]] == 0} {
-            add_files -norecurse -fileset $fileset $f
+            lappend new $f
         }
     }
+    if {[llength $new] > 0} { add_files -norecurse -fileset $fileset $new }
 }
 
 # ---- clean-up of things a GUI "add directory" pulls in ----
@@ -73,9 +75,10 @@ add_if_missing constrs_1 [list [file join $root constraints mimas_a7_m1.xdc] \
 set_property SCOPED_TO_REF dvi2rgb [get_files dvi2rgb.xdc]
 set_property SCOPED_TO_REF rgb2dvi [get_files rgb2dvi.xdc]
 set_property target_constrs_file [get_files mimas_a7_m1.xdc] [get_filesets constrs_1]
-# Numato's full board XDC uses different port names: keep it for reference only
+# Numato's full board XDC (older projects imported it) uses different port
+# names and is replaced by constraints/mimas_a7_m1.xdc: drop it if present
 foreach f [get_files -quiet -of_objects [get_filesets constrs_1] *MimasA7.xdc] {
-    set_property is_enabled false $f
+    remove_files $f
 }
 
 # ---- simulation sources ----

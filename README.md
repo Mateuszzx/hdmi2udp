@@ -15,8 +15,14 @@ The original plan and board bring-up notes are in `Mimas_A7_getting_started_HDMI
 
 ## Quick start
 
+Requirements:
+- Vivado 2026.2: free edition, Artix-7 device support;
+- git;
+- [uv](https://docs.astral.sh/uv/), which runs the Python tools in their own environment
+  from `pyproject.toml` / `uv.lock`.
+
 ```bash
-scripts/setup.sh                                   # once: fetch ip/ at pinned commits, generate rtl/mem/
+scripts/setup.sh                                   # once: fetch ip/ at pinned commits, uv sync, generate rtl/mem/
 cd build && ~/Xilinx/2026.2/Vivado/bin/vivado -mode batch -nojournal -log build.log \
     -source ../scripts/build.tcl                   # -> build/hdmi2udp_top.bit (~15 min)
 ```
@@ -35,10 +41,15 @@ design that met timing.
 The board's N25Q128A is listed in Vivado 2026.2 as `mt25ql128-spi-x1_x2_x4`. Add `mcs-only`
 after the bitstream to only create `build/hdmi2udp_top.mcs`.
 
-**Vivado project instead of the batch build:** open `hdmi2udp.xpr`, run
-`source scripts/add_sources.tcl` in the Tcl console, then *Reset Synthesis Run* →
-*Generate Bitstream*. Reset the synthesis run after source changes; Vivado sometimes
-re-uses a stale synthesis result.
+**Vivado project instead of the batch build:** the `.xpr` is not kept in git, because it
+holds machine-specific paths. Create it once:
+```bash
+~/Xilinx/2026.2/Vivado/bin/vivado -mode batch -nojournal -nolog -source scripts/create_project.tcl
+```
+Then open `hdmi2udp.xpr` and run *Generate Bitstream*.
+- After adding new source files, re-run `source scripts/add_sources.tcl` in the Tcl console.
+- After source changes, use *Reset Synthesis Run*; Vivado sometimes re-uses a stale
+  synthesis result.
 
 ### PC side (once)
 The stream is a UDP broadcast from `192.168.1.128:5000` to `255.255.255.255:5000`, so the
@@ -52,9 +63,9 @@ sudo ufw allow in on enp8s0 to any port 5000 proto udp
 
 ### Receive
 ```bash
-python3 scripts/mjpeg_udp_rx.py              # window + stats once per second
-python3 scripts/mjpeg_udp_rx.py --no-show    # stats only
-python3 scripts/mjpeg_udp_rx.py --save dir   # also write every frame as .jpg
+uv run scripts/mjpeg_udp_rx.py              # window + stats once per second
+uv run scripts/mjpeg_udp_rx.py --no-show    # stats only
+uv run scripts/mjpeg_udp_rx.py --save dir   # also write every frame as .jpg
 ffplay -f mjpeg -framerate 60 -fflags nobuffer -flags low_delay udp://0.0.0.0:5000
 ```
 Several receivers can listen at the same time. In the stats line, `broken` counts frames
@@ -144,7 +155,7 @@ originals and the synthesized design are untouched:
   simulator flags a range error).
 
 Offline check of a simulated stream:
-`python3 scripts/mjpeg_udp_rx.py --pcap sim_build/tb_udp_mjpeg/udp_mjpeg.pcap --ref build/test_mjpeg --repeat 2`.
+`uv run scripts/mjpeg_udp_rx.py --pcap sim_build/tb_udp_mjpeg/udp_mjpeg.pcap --ref build/test_mjpeg --repeat 2`.
 
 ## Repository layout
 
@@ -171,7 +182,8 @@ rtl/
 sim/                    testbenches (above)
 constraints/mimas_a7_m1.xdc
 scripts/
-  setup.sh              fetch ip/ (pinned commits) + generate rtl/mem/
+  setup.sh              fetch ip/ (pinned commits), uv sync, generate rtl/mem/
+  create_project.tcl    create hdmi2udp.xpr (Vivado GUI flow)
   build.tcl             non-project batch build -> build/hdmi2udp_top.bit
   add_sources.tcl       add everything to hdmi2udp.xpr
   program_flash.tcl     write a bitstream to the configuration flash
@@ -179,6 +191,8 @@ scripts/
   mjpeg_udp_rx.py       PC receiver / viewer / offline pcap check
   make_test_mjpeg.py    generates the test-ROM JPEG sequence
   check_jpeg_pcap.py    decodes JPEGs from a simulation pcap and checks the colour bars
+pyproject.toml, uv.lock Python tools' dependencies (uv)
+LICENSE                 Apache-2.0 (own code; third-party licences: see "Licence")
 ip/                     third-party, not in git (scripts/setup.sh):
   vivado-library/       Digilent dvi2rgb + rgb2dvi (sparse checkout)
   mjpegZero/            JPEG encoder
@@ -218,35 +232,63 @@ This project builds on the work of others:
 
 - **mjpegZero** by **Leonardo Capossio — bard0 design**
   (https://github.com/lcapossio/mjpegZero, commit `ca146c0`) provides the JPEG encoder core,
-  used unmodified from `ip/mjpegZero/rtl/`.
-  - `rtl/rgb_to_yuyv.v` is derived from its `rtl/rgb_to_ycbcr.v`: re-pipelined for 125 MHz,
-    bit-identical output. It carries the original copyright and licence header.
-  - Licence: Apache-2.0 with the Commons Clause License Condition v1.0. The Software is
-    provided under the License subject to the Commons Clause condition: the License does
-    not grant the right to Sell the Software (provide to third parties, for a fee or other
-    consideration, a product or service whose value derives entirely or substantially from
-    its functionality).
-  - Non-commercial use, research, education and personal projects are permitted.
-  - Commercial licensing: hello@bard0.com.
+  used unmodified from `ip/mjpegZero/rtl/`. `rtl/rgb_to_yuyv.v` is derived from its
+  `rtl/rgb_to_ycbcr.v`: re-pipelined for 125 MHz, with bit-identical output.
 - **Digilent** (https://github.com/Digilent/vivado-library, commit `0362ce7`) provides the HDMI
   receiver `dvi2rgb` and transmitter `rgb2dvi`, and the EDID `dgl_720p_cea.data`.
-  - Copyright (c) 2015 Digilent Incorporated, BSD 3-clause; the repository is MIT.
-  - Three files are used in modified form: `rtl/vendor/dvi2rgb.vhd`, `TMDS_Decoder.vhd`
-    and `TMDS_Clocking.vhd`. They keep Digilent's original headers, and each change is
-    marked `HDMI2UDP PATCH`.
-- **jpeg_open** by lulinchen (https://github.com/lulinchen/jpeg_open) was evaluated as an
-  alternative encoder but not used: no code from it is included.
+  `rtl/vendor/dvi2rgb.vhd`, `TMDS_Decoder.vhd` and `TMDS_Clocking.vhd` are modified copies;
+  each change is marked `HDMI2UDP PATCH`.
 - **Numato Lab** provides the Mimas A7 board, schematic and reference constraints. Pin
   assignments in `constraints/mimas_a7_m1.xdc` follow Numato's `MimasA7.xdc`.
+- **jpeg_open** by lulinchen (https://github.com/lulinchen/jpeg_open) was evaluated as an
+  alternative encoder but not used: no code from it is included.
 
-## Limits and licences
+## Limits
 
 - **Input resolution:** only 1280×720 is encoded (`ENC_W`/`ENC_H`). Other resolutions still
   pass through to HDMI OUT and are measured.
-- **mjpegZero** is Apache-2.0 **with the Commons Clause: non-commercial use only** without
-  the author's permission. Replace or license it before any commercial use.
-- **Digilent vivado-library**: the repository is MIT-licensed, and the dvi2rgb/rgb2dvi
-  source files carry BSD 3-clause headers. Both are permissive. The patched copies in
-  `rtl/vendor/` keep their original headers.
 - **The EDID** (`dgl_720p_cea.data`, from Digilent) advertises a DVI sink with 720p
   preferred, so sources send plain RGB without HDMI data islands.
+- **Commercial use** needs mjpegZero's licensor's permission (see *Licence*).
+
+## Licence
+
+Copyright 2026 Mateuszzx.
+
+hdmi2udp's own code is licensed under the **Apache License, Version 2.0**; see
+[`LICENSE`](LICENSE). The exceptions below keep their own licences.
+
+### Third-party code in this repository
+
+| File | Origin | Licence |
+|---|---|---|
+| `rtl/vendor/dvi2rgb.vhd`, `rtl/vendor/TMDS_Decoder.vhd`, `rtl/vendor/TMDS_Clocking.vhd` | Modified copies of Digilent vivado-library `ip/dvi2rgb/src/` | BSD 3-clause, (c) 2014–2015 Digilent Incorporated. The full text is kept in each file's header. |
+| `rtl/rgb_to_yuyv.v` | Derived from mjpegZero `rtl/rgb_to_ycbcr.v` | Apache-2.0 **with the Commons Clause License Condition v1.0**, (c) 2026 Leonardo Capossio — bard0 design. Notice in the file header. |
+
+### Third-party code fetched by `scripts/setup.sh` (not in this repository)
+
+| Directory | Project | Licence |
+|---|---|---|
+| `ip/vivado-library/` | Digilent vivado-library: `dvi2rgb`, `rgb2dvi`, the EDID | Repository MIT; the dvi2rgb/rgb2dvi source files carry BSD 3-clause headers |
+| `ip/mjpegZero/` | mjpegZero by Leonardo Capossio — bard0 design | Apache-2.0 with the Commons Clause v1.0 |
+
+Python packages installed by `uv sync` (see `uv.lock`):
+- numpy: BSD 3-clause;
+- opencv-python: Apache-2.0 for OpenCV, MIT for the packaging;
+- Pillow: MIT-CMU.
+
+### mjpegZero: Commons Clause notice
+
+mjpegZero, and `rtl/rgb_to_yuyv.v` derived from it, are provided under the Apache License 2.0
+subject to the **Commons Clause License Condition v1.0**. The License does not grant the
+right to **Sell** the Software, meaning to provide to third parties, for a fee or other
+consideration, a product or service whose value derives entirely or substantially from the
+functionality of the Software.
+
+- Licensor: Leonardo Capossio — bard0 design.
+- Non-commercial use, research, education and personal projects are freely permitted.
+- For commercial use, contact the licensor: hello@bard0.com.
+
+**A bitstream built from this repository contains mjpegZero. Distributing or using it
+commercially needs the licensor's permission**, even though hdmi2udp's own code is
+Apache-2.0.

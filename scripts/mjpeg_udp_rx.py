@@ -4,10 +4,10 @@
 The FPGA sends raw JPEG bytes in UDP datagrams (broadcast, port 5000, no extra
 header). Frames are cut at the JPEG markers SOI (FF D8) ... EOI (FF D9).
 
-  live:     python3 scripts/mjpeg_udp_rx.py                 # window (OpenCV)
-            python3 scripts/mjpeg_udp_rx.py --save out_dir  # also write .jpg files
-            python3 scripts/mjpeg_udp_rx.py --no-show       # stats only
-  offline:  python3 scripts/mjpeg_udp_rx.py --pcap sim_build/tb_udp_mjpeg/udp_mjpeg.pcap \\
+  live:     uv run scripts/mjpeg_udp_rx.py                 # window (OpenCV)
+            uv run scripts/mjpeg_udp_rx.py --save out_dir  # also write .jpg files
+            uv run scripts/mjpeg_udp_rx.py --no-show       # stats only
+  offline:  uv run scripts/mjpeg_udp_rx.py --pcap sim_build/tb_udp_mjpeg/udp_mjpeg.pcap \\
                 --ref build/test_mjpeg                      # check against reference frames
 
 Alternative without this script:  ffplay -f mjpeg -fflags nobuffer udp://0.0.0.0:5000

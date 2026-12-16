@@ -2,7 +2,7 @@
 """Check the live-encoder simulation: decode every JPEG in a pcap and compare
 the colours with the 8 vertical colour bars of video_timing_gen.
 
-  python3 scripts/check_jpeg_pcap.py sim_build/tb_hdmi_jpeg/hdmi_jpeg.pcap [--min-frames 3]
+  uv run scripts/check_jpeg_pcap.py sim_build/tb_hdmi_jpeg/hdmi_jpeg.pcap [--min-frames 3]
 Exit code 0 = all frames decode and every bar's centre is within --tol of the
 expected colour (JPEG is lossy, chroma is 4:2:2)."""
 import argparse, importlib.util, os, sys

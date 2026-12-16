@@ -78,7 +78,7 @@ for tb in "${TBS[@]}"; do
     xsim -nolog "${tb}_snap" -R | tee xsim.log | grep -vE '^(INFO|Time resolution|source |# run|# exit)' || true
     grep -q "TEST PASSED" xsim.log || fail=1
     if [ "$tb" = tb_hdmi_jpeg ]; then          # decode the JPEGs, compare colours
-      python3 -I "$ROOT/scripts/check_jpeg_pcap.py" hdmi_jpeg.pcap --save frames || fail=1
+      uv run --project "$ROOT" python -I "$ROOT/scripts/check_jpeg_pcap.py" hdmi_jpeg.pcap --save frames || fail=1
     fi
   fi
 done

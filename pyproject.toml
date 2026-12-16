@@ -1,0 +1,15 @@
+[project]
+name = "hdmi2udp-tools"
+version = "1.0.0"
+description = "PC-side tools for hdmi2udp: MJPEG/UDP receiver, test-sequence generator, simulation checks"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "opencv-python>=4.8",
+    "pillow>=10.0",
+]
+
+[tool.uv]
+package = false
