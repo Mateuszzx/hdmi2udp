@@ -66,7 +66,7 @@ module tb_hdmi_monitor;
         .tmds_sym({TKN, sym1, TKN}), .tmds_vld(3'b111),
         .eye_size({5'd14, 5'd13, 5'd12}), .align_err(3'b010),
         .enc_diag({1'b1, 1'b0, 8'd17, 8'd60, 16'd5, 16'd3}),
-        .pix_meas(pix_meas)
+        .pix_meas(pix_meas), .tlm()
     );
 
     // ---------------- 7-segment decoder (active-low seg / enables) ---------

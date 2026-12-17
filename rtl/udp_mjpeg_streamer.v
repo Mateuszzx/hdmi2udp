@@ -9,6 +9,10 @@
 //            one datagram; its bytes are popped from the packetizer's FIFO.
 //            Sent as soon as they are ready (the encoder sets the frame rate).
 //
+// Telemetry (telemetry.v): when tlm_req is high, the 64-byte record on tlm_data
+// goes out as one datagram to TLM_PORT, ahead of the next video packet (under
+// 1 us of line time; in ROM mode it waits for the end of the JPEG frame).
+//
 // The payload is the raw JPEG byte stream (no extra header), so a receiver
 // just concatenates the datagrams and cuts frames at the JPEG SOI (FF D8) /
 // EOI (FF D9) markers - "ffplay -f mjpeg udp://..." works as-is.
@@ -40,7 +44,8 @@ module udp_mjpeg_streamer #(
     parameter [31:0]  SRC_IP           = {8'd192, 8'd168, 8'd1, 8'd128},
     parameter [31:0]  DST_IP           = {8'd255, 8'd255, 8'd255, 8'd255},
     parameter [15:0]  SRC_PORT         = 16'd5000,
-    parameter [15:0]  DST_PORT         = 16'd5000
+    parameter [15:0]  DST_PORT         = 16'd5000,
+    parameter [15:0]  TLM_PORT         = 16'd5010
 ) (
     input  wire       clk,
     input  wire       rst,
@@ -53,11 +58,15 @@ module udp_mjpeg_streamer #(
     output reg         pk_pop,
     input  wire [7:0]  pb_data,
     output reg         pb_pop,
+    input  wire         tlm_req,    // telemetry record ready (held until tlm_ack)
+    input  wire [511:0] tlm_data,   // [511:504] = first byte on the wire
+    output reg          tlm_ack,
     output reg  [7:0] txd    = 8'd0,
     output reg        tx_en  = 1'b0,
     output reg [15:0] frames_sent = 16'd0
 );
     initial pk_pop = 1'b0;
+    initial tlm_ack = 1'b0;
     localparam integer AW  = $clog2(ROM_DEPTH);
     localparam integer HDR = 50;                 // preamble+SFD+ETH+IP+UDP
 
@@ -99,6 +108,8 @@ module udp_mjpeg_streamer #(
     reg [11:0] p = 12'd0;
     reg        live_r = 1'b0, live_last = 1'b0;   // packet source, last of frame
     reg [5:0]  ifg = 6'd0;
+    reg         tlm_r  = 1'b0;                    // this packet is telemetry
+    reg [511:0] tlm_sh = 512'd0;
 
     localparam [31:0] CKS_CONST = 32'h4500 + 32'h4000 + 32'h4011 +
                                   SRC_IP[31:16] + SRC_IP[15:0] +
@@ -112,6 +123,7 @@ module udp_mjpeg_streamer #(
         if (rst) begin
             state <= S_IDLE; ftimer <= 0; frame_due <= 1'b0; fr <= 0;
             ip_id <= 16'd0; frames_sent <= 16'd0; rep <= 0;
+            tlm_ack <= 1'b0; pk_pop <= 1'b0;
         end else begin
             if (ftimer >= period_m1) begin          // >=: rate may change on the fly
                 ftimer    <= 0;
@@ -119,9 +131,18 @@ module udp_mjpeg_streamer #(
             end else
                 ftimer <= ftimer + 1'b1;
 
-            pk_pop <= 1'b0;
+            pk_pop  <= 1'b0;
+            tlm_ack <= 1'b0;
             case (state)
-            S_IDLE: if (live && enable) begin
+            S_IDLE: if (tlm_req && !tlm_ack && enable) begin
+                tlm_r   <= 1'b1;
+                live_r  <= 1'b0;
+                tlm_sh  <= tlm_data;
+                tlm_ack <= 1'b1;
+                plen    <= 11'd64;
+                state   <= S_SUM;
+            end else if (live && enable) begin
+                tlm_r     <= 1'b0;
                 frame_due <= 1'b0;
                 live_r    <= 1'b1;
                 if (pk_valid && !pk_pop) begin
@@ -131,6 +152,7 @@ module udp_mjpeg_streamer #(
                     state     <= S_SUM;
                 end
             end else if (frame_due && enable) begin
+                tlm_r     <= 1'b0;
                 live_r    <= 1'b0;
                 frame_due <= 1'b0;
                 fr_off    <= idx[2*fr];
@@ -156,6 +178,7 @@ module udp_mjpeg_streamer #(
             end
             S_TX: begin
                 p <= p + 1'b1;
+                if (tlm_r && p >= HDR) tlm_sh <= tlm_sh << 8;
                 if (p == last_pos) begin
                     ifg   <= IFG_CYC + 3;        // + pipeline flush
                     state <= S_IFG;
@@ -165,7 +188,9 @@ module udp_mjpeg_streamer #(
                 ifg <= ifg - 1'b1;
                 if (ifg == 0) begin
                     ip_id <= ip_id + 1'b1;
-                    if (live_r) begin
+                    if (tlm_r)
+                        state <= S_IDLE;
+                    else if (live_r) begin
                         if (live_last) frames_sent <= frames_sent + 1'b1;
                         state <= S_IDLE;
                     end else if (sent < fr_len)
@@ -226,13 +251,16 @@ module udp_mjpeg_streamer #(
                     34, 35, 36, 37: a_byte = ip_byte(SRC_IP, p - 34);
                     38, 39, 40, 41: a_byte = ip_byte(DST_IP, p - 38);
                     42: a_byte = SRC_PORT[15:8];   43: a_byte = SRC_PORT[7:0];
-                    44: a_byte = DST_PORT[15:8];   45: a_byte = DST_PORT[7:0];
+                    44: a_byte = tlm_r ? TLM_PORT[15:8] : DST_PORT[15:8];
+                    45: a_byte = tlm_r ? TLM_PORT[7:0]  : DST_PORT[7:0];
                     46: a_byte = udp_len[15:8];    47: a_byte = udp_len[7:0];
                     default: a_byte = 8'h00;       // UDP checksum = 0
                 endcase
             end
             else if (p < fcs_pos) begin
-                if (live_r) begin          // FWFT FIFO: byte now, pop it
+                if (tlm_r)
+                    a_byte = tlm_sh[511:504];
+                else if (live_r) begin     // FWFT FIFO: byte now, pop it
                     a_byte = pb_data;
                     pb_pop = 1'b1;
                 end else

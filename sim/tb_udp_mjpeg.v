@@ -30,7 +30,8 @@ module tb_udp_mjpeg;
         .FRAME_PERIOD_CYC(PER), .FRAME_REPEAT(REP), .ALT_PERIOD_CYC(ALT_PER), .ALT_REPEAT(REP),
         .MAX_PAYLOAD(MAXP),
         .SRC_MAC(SRC_MAC), .DST_MAC(DST_MAC), .SRC_IP(SRC_IP), .DST_IP(DST_IP)
-    ) dut (.clk(clk), .rst(rst), .enable(1'b1), .alt_rate(alt), .live(1'b0),
+    ) dut (.tlm_req(1'b0), .tlm_data(512'd0), .tlm_ack(),
+        .clk(clk), .rst(rst), .enable(1'b1), .alt_rate(alt), .live(1'b0),
            .pk_valid(1'b0), .pk_len(11'd0), .pk_last(1'b0), .pk_pop(),
            .pb_data(8'd0), .pb_pop(), .txd(txd), .tx_en(tx_en),
            .frames_sent(frames_sent));

@@ -73,6 +73,7 @@ Run*).
 |---|---|---|
 | `HDMI2UDP_SRC_IP` | `192.168.1.128` | the FPGA's address (no DHCP, no ARP replies) |
 | `HDMI2UDP_PORT` | `5000` | UDP source and destination port; also the receiver's default |
+| `HDMI2UDP_TELEMETRY_PORT` | `5010` | destination port of the telemetry records |
 | `HDMI2UDP_DST_IP` | empty | the PC's address; empty together with `DST_MAC` = broadcast |
 | `HDMI2UDP_DST_MAC` | empty | the PC's wired MAC, or `auto` = read from `HDMI2UDP_PC_IFACE` on the build machine |
 | `HDMI2UDP_PC_IFACE` | `enp8s0` | interface for `auto` |
@@ -90,20 +91,47 @@ By default the stream is a UDP broadcast from `192.168.1.128:5000` to
 nmcli con add type ethernet ifname enp8s0 con-name fpga ipv4.method manual \
     ipv4.addresses 192.168.1.100/24 ipv6.method ignore
 nmcli con up fpga
-sudo ufw allow in on enp8s0 to any port 5000 proto udp
+sudo ufw allow in on enp8s0 to any port 5000 proto udp   # video
+sudo ufw allow in on enp8s0 to any port 5010 proto udp   # telemetry
 ```
 
 ### Receive
 ```bash
 uv run scripts/mjpeg_udp_rx.py              # window + stats once per second
+uv run scripts/mjpeg_udp_rx.py --size 960x540   # initial window size
 uv run scripts/mjpeg_udp_rx.py --no-show    # stats only
 uv run scripts/mjpeg_udp_rx.py --save dir   # also write every frame as .jpg
 ffplay -f mjpeg -framerate 60 -fflags nobuffer -flags low_delay udp://0.0.0.0:5000
 ```
-Several receivers can listen at the same time. Receiving runs in its own thread, so a slow
-window only skips frames (`shown` < `fps`). In the stats line, `broken` counts discarded
-frames (end marker never arrived, packets lost inside, or not decodable) and `dropped`
-counts packets lost in the PC's socket buffer (0 unless the PC is too slow).
+The window can take any size, so a tiling window manager can place it freely; the picture
+keeps its 16:9 shape with black borders. `f` toggles fullscreen, `q` or `Esc` quits. When the
+window is at most half the picture size, frames are decoded at half resolution, which saves
+CPU. Receiving runs in its own thread, so a slow window only skips frames (`shown` < `fps`).
+In the stats line, `broken` counts discarded frames (end marker never arrived, packets lost
+inside, or not decodable) and `dropped` counts packets lost in the PC's socket buffer (0 unless
+the PC is too slow).
+
+Several receivers can share the video port only while the FPGA broadcasts. With unicast, one
+program receives everything; the others get nothing.
+
+### Telemetry and dashboard
+The FPGA also sends a 64-byte status record twice a second to `HDMI2UDP_TELEMETRY_PORT`:
+- input timing, pixel clock and HDMI bit errors per channel;
+- encoder frame rate, broken-frame and overflow counters;
+- FPGA die temperature, uptime and DIP switches.
+
+The layout is in `rtl/telemetry.v`.
+```bash
+uv run scripts/telemetry.py                 # one line per record
+uv run scripts/telemetry.py --json >> log.jsonl
+uv run --group app streamlit run scripts/dashboard.py   # browser dashboard
+```
+The dashboard shows the live picture next to the status, charts of the last 1–15 minutes
+(bit rate, HDMI bit errors per channel, JPEG frame rate, temperature), all readings, and a CSV
+download. It is only reachable from this PC (`.streamlit/config.toml`).
+- Only one program can own a port. Switch the dashboard's *Video* off to run
+  `mjpeg_udp_rx.py` at the same time.
+- Stop `telemetry.py` while the dashboard runs.
 
 **Source:** send 1280×720 @ 60 Hz. A PC works cleanly. A Raspberry Pi 5 causes
 content-dependent TMDS bit errors on this board (see the link diagnostics below).
@@ -180,7 +208,7 @@ with `ALL PASSED` or `SOME TESTS FAILED`.
 | `tb_enc_diag` | JPEG marker checkers, fps, peak level |
 | `tb_rgb_to_yuyv` | bit-identical to mjpegZero's own converter (200k random pixels, backpressure) |
 | `tb_hdmi_jpeg` | video → encoder → packetizer → UDP; the JPEGs are decoded and the colour bars checked |
-| `tb_top` | whole design: TMDS in → measurement, passthrough pixels, link diagnostics, live JPEG frames over Ethernet |
+| `tb_top` | whole design: TMDS in → measurement, passthrough pixels, link diagnostics, live JPEG frames over Ethernet, telemetry record incl. die temperature |
 
 For `tb_top`, `sim.sh` compiles two simulation-only patched copies of Digilent files; the
 originals and the synthesized design are untouched:
@@ -205,6 +233,7 @@ WAVES=1 uv run pytest tests/ -k streamer   # also dump waveforms (.fst in sim_bu
 | `tmds_symbol_check` | all 1024 10-bit symbols against a Python DVI encoder (464 legal) |
 | `jpeg_packetizer` | random frames (1–1000 bytes, random gaps) split into packets and reassembled; sticky overflow at capacity |
 | `udp_mjpeg_streamer` (+ `_unicast`) | every packet parsed (preamble, FCS, IPv4 checksum, lengths, addresses); ROM frames identical to the ROM file; live packets unchanged; the second run uses unicast addresses and another port |
+| `telemetry` | telemetry records between live and ROM video: every field decoded by `scripts/telemetry.py`, video bytes unchanged |
 | `mjpeg_chain` | video → `video_to_axis` → `rgb_to_yuyv` → mjpegZero; every JPEG complete, decoded with Pillow, PSNR equal to Pillow's own Q90 4:2:2 encoding |
 
 The Python models are in `tests/models.py`. `tb_top` stays on xsim: it needs VHDL and
@@ -232,6 +261,8 @@ rtl/
   udp_mjpeg_streamer.v  Ethernet/IPv4/UDP framing + CRC32; live packets or test ROM
   rgmii_tx.v            GMII -> RGMII DDR outputs, forwarded TXC
   enc_diag.v            MJPEG path health counters for the display
+  telemetry.v           64-byte status record, sent as UDP by udp_mjpeg_streamer.v
+  die_temp.v            FPGA die temperature (XADC)
   async_fifo.v, sync_fifo.v, cdc_bus_handshake.v, sync_bit.v, reset_sync.v,
   seven_seg_mux.v, bin2bcd.v, heartbeat.v
   vendor/               patched Digilent dvi2rgb / TMDS_Decoder / TMDS_Clocking
@@ -252,6 +283,8 @@ scripts/
   program_flash.tcl     write a bitstream to the configuration flash (Vivado + JTAG cable)
   sim.sh                xsim runner
   mjpeg_udp_rx.py       PC receiver / viewer / offline pcap check
+  telemetry.py          telemetry receiver; record parser shared with the dashboard
+  dashboard.py          Streamlit dashboard: picture, status, history charts
   make_test_mjpeg.py    generates the test-ROM JPEG sequence
   check_jpeg_pcap.py    decodes JPEGs from a simulation pcap and checks the colour bars
 pyproject.toml, uv.lock Python tools' and test dependencies (uv)
@@ -288,7 +321,7 @@ or faster.
 +0.3 ns). The 125 MHz ↔ 100 MHz diagnostics crossing has an explicit `set_max_delay
 -datapath_only` constraint in the XDC.
 
-**Resources** (`xc7a50t`): about 3.9k LUTs (12 %), 3.7k FFs, 50.5 of 75 BRAM tiles,
+**Resources** (`xc7a50t`): about 4.1k LUTs (13 %), 5.6k FFs, 50.5 of 75 BRAM tiles,
 20 of 120 DSPs.
 
 ## Credits

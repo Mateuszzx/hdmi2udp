@@ -12,6 +12,10 @@ header). Frames are cut at the JPEG markers SOI (FF D8) ... EOI (FF D9).
 
 Alternative without this script:  ffplay -f mjpeg -fflags nobuffer udp://0.0.0.0:5000
 
+The window can be resized freely, also by a tiling window manager: the picture is
+scaled to fit and keeps its shape (black borders). Keys: f = fullscreen,
+q / Esc = quit. --size sets the initial size.
+
 A separate thread empties the socket, so slow decoding/drawing cannot make the
 kernel drop packets; the window always shows the newest frame and skips the rest.
 
@@ -69,26 +73,36 @@ class Deframer:
 
 
 class LiveReceiver(threading.Thread):
-    """Empties the socket, cuts frames, prints stats; keeps only the newest frame."""
+    """Empties the socket, cuts frames; keeps only the newest frame.
+
+    stats: dict with the last second's figures (printed too unless quiet).
+    """
     SO_RXQ_OVFL = 40                 # Linux: report the socket's drop counter
 
-    def __init__(self, sock, save=None):
+    def __init__(self, sock, save=None, quiet=False):
         super().__init__(daemon=True)
-        self.sock, self.save = sock, save
+        self.sock, self.save, self.quiet = sock, save, quiet
+        sock.settimeout(0.5)
+        self.stopping = False
+        self.stats = None
         self.cond = threading.Condition()
-        self.latest = None
+        self.latest, self.seq = None, 0       # newest frame and its number
         self.shown = self.undecodable = 0     # written by the display thread
         self.ovfl = sys.platform.startswith("linux")
         if self.ovfl:
             sock.setsockopt(socket.SOL_SOCKET, self.SO_RXQ_OVFL, 1)
 
-    def take(self, timeout):
-        """Newest frame not taken yet, or None after timeout."""
+    def newest(self, seen, timeout):
+        """(number, frame) of the newest frame after number `seen`; frame None on timeout."""
         with self.cond:
-            if self.latest is None:
+            if self.seq == seen:
                 self.cond.wait(timeout)
-            f, self.latest = self.latest, None
-            return f
+            return (self.seq, self.latest) if self.seq != seen else (seen, None)
+
+    def stop(self):
+        """End the thread and free the port."""
+        self.stopping = True
+        self.join()
 
     def recv(self):
         """(payload, total packets the kernel dropped before this one or None)"""
@@ -104,28 +118,36 @@ class LiveReceiver(threading.Thread):
         df = Deframer()
         dropped = pk = nbytes = last_frames = last_shown = 0
         t0 = time.monotonic()
-        while True:
-            data, drops = self.recv()
+        while not self.stopping:
+            try:
+                data, drops = self.recv()
+                pk += 1
+            except TimeoutError:             # nothing arrived: only update the stats
+                data, drops = b"", None
             if drops is not None and drops != dropped:
                 dropped = drops
                 df.gap()
-            pk += 1
             nbytes += len(data)
             for f in df.feed(data):
                 if self.save:
                     with open(os.path.join(self.save, f"rx_{df.frames:05d}.jpg"), "wb") as out:
                         out.write(f)
                 with self.cond:
-                    self.latest = f
-                    self.cond.notify()
+                    self.latest, self.seq = f, self.seq + 1
+                    self.cond.notify_all()
             dt = time.monotonic() - t0
             if dt >= 1.0:
                 shown = self.shown
-                print(f"{(df.frames - last_frames) / dt:5.1f} fps  shown {(shown - last_shown) / dt:5.1f}  "
-                      f"{pk / dt:7.0f} pkt/s  {nbytes * 8 / dt / 1e6:6.2f} Mbit/s  frames {df.frames}  "
-                      f"broken {df.bad + self.undecodable}  dropped {dropped}", flush=True)
+                st = self.stats = dict(
+                    fps=(df.frames - last_frames) / dt, pkt_s=pk / dt, mbit_s=nbytes * 8 / dt / 1e6,
+                    frames=df.frames, broken=df.bad + self.undecodable, dropped=dropped)
+                if not self.quiet and pk:
+                    print(f"{st['fps']:5.1f} fps  shown {(shown - last_shown) / dt:5.1f}  "
+                          f"{st['pkt_s']:7.0f} pkt/s  {st['mbit_s']:6.2f} Mbit/s  frames {st['frames']}  "
+                          f"broken {st['broken']}  dropped {dropped}", flush=True)
                 t0, pk, nbytes = time.monotonic(), 0, 0
                 last_frames, last_shown = df.frames, shown
+        self.sock.close()
 
 
 def ipv4_checksum_ok(hdr):
@@ -157,20 +179,103 @@ def pcap_payloads(path, port):
             yield pkt[42:42 + ulen - 8]
 
 
-def default_port():
-    """HDMI2UDP_PORT from the environment, else from <repo>/.env, else 5000."""
-    if os.environ.get("HDMI2UDP_PORT"):
-        return int(os.environ["HDMI2UDP_PORT"])
+class Window:
+    """Freely resizable OpenCV window; the picture is fitted into it."""
+    def __init__(self, cv2, title, size):
+        self.cv2, self.title, self.full = cv2, title, False
+        cv2.namedWindow(title, cv2.WINDOW_NORMAL | cv2.WINDOW_FREERATIO | cv2.WINDOW_GUI_NORMAL)
+        cv2.resizeWindow(title, *size)
+        self.img = self.drawn = None
+
+    def size(self):
+        _, _, w, h = self.cv2.getWindowImageRect(self.title)
+        return (w, h) if w > 0 and h > 0 else None
+
+    def decode(self, np, jpeg):
+        """Decoded picture, at half size if the window is no larger (saves CPU)."""
+        cv2, size = self.cv2, self.size()
+        dims = jpeg_size(jpeg)
+        half = size and dims and (size[0] * 2 <= dims[0] or size[1] * 2 <= dims[1])
+        return cv2.imdecode(np.frombuffer(jpeg, np.uint8),
+                            cv2.IMREAD_REDUCED_COLOR_2 if half else cv2.IMREAD_COLOR)
+
+    def show(self, img):
+        self.img = img
+        self.draw()
+
+    def draw(self):
+        cv2, size = self.cv2, self.size()
+        if self.img is None or size is None:
+            return
+        self.drawn = size
+        cv2.imshow(self.title, fit(cv2, self.img, *size))
+
+    def poll(self):
+        """Handle events; False once the user has quit or closed the window."""
+        cv2 = self.cv2
+        key = cv2.waitKey(1) & 0xFF
+        if key in (27, ord("q")) or cv2.getWindowProperty(self.title, cv2.WND_PROP_VISIBLE) < 1:
+            return False
+        if key == ord("f"):
+            self.full = not self.full
+            cv2.setWindowProperty(self.title, cv2.WND_PROP_FULLSCREEN,
+                                  cv2.WINDOW_FULLSCREEN if self.full else cv2.WINDOW_NORMAL)
+        if self.size() != self.drawn:        # resized while no new frame arrives
+            self.draw()
+        return True
+
+
+def jpeg_size(data):
+    """(width, height) from the JPEG's SOF0 header, or None."""
+    i = data.find(b"\xff\xc0", 0, 2048)
+    if i < 0 or i + 9 > len(data):
+        return None
+    h, w = struct.unpack("!HH", data[i + 5:i + 9])
+    return w, h
+
+
+def fit(cv2, img, w, h):
+    """img scaled to fit into w x h with its aspect ratio, black borders."""
+    ih, iw = img.shape[:2]
+    scale = min(w / iw, h / ih)
+    nw, nh = max(1, min(w, round(iw * scale))), max(1, min(h, round(ih * scale)))
+    if (nw, nh) != (iw, ih):
+        img = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
+    x, y = (w - nw) // 2, (h - nh) // 2
+    if (nw, nh) == (w, h):
+        return img
+    return cv2.copyMakeBorder(img, y, h - nh - y, x, w - nw - x, cv2.BORDER_CONSTANT)
+
+
+def window_size(text):
+    try:
+        w, h = (int(v) for v in text.lower().split("x"))
+        if w > 0 and h > 0:
+            return w, h
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("expected WIDTHxHEIGHT, e.g. 960x540")
+
+
+def env_int(key, default):
+    """Integer setting from the environment, else from <repo>/.env, else default."""
+    if os.environ.get(key):
+        return int(os.environ[key])
     env = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".env")
     try:
         with open(env) as f:
             for line in f:
                 k, sep, v = line.strip().partition("=")
-                if sep and k.strip() == "HDMI2UDP_PORT" and v.strip().strip("'\""):
-                    return int(v.strip().strip("'\""))
+                v = v.strip().strip("'\"")
+                if sep and k.strip() == key and v:
+                    return int(v)
     except OSError:
         pass
-    return 5000
+    return default
+
+
+def default_port():
+    return env_int("HDMI2UDP_PORT", 5000)
 
 
 def main():
@@ -182,6 +287,8 @@ def main():
     ap.add_argument("--repeat", type=int, default=1, help="offline check: each reference frame is sent N times")
     ap.add_argument("--save", help="write received frames into this directory")
     ap.add_argument("--no-show", action="store_true")
+    ap.add_argument("--size", type=window_size, default=(1280, 720), metavar="WxH",
+                    help="initial window size (default 1280x720)")
     args = ap.parse_args()
 
     show = not args.no_show and not args.pcap
@@ -222,24 +329,29 @@ def main():
     if hasattr(socket, "SO_REUSEPORT"):   # several receivers may listen at once
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8 << 20)
-    sock.bind(("0.0.0.0", args.port))
+    try:
+        sock.bind(("0.0.0.0", args.port))
+    except OSError as e:
+        sys.exit(f"UDP port {args.port}: {e.strerror} (is the dashboard running? switch its video off)")
     print(f"listening on UDP port {args.port} (Ctrl+C to stop)")
     rx = LiveReceiver(sock, args.save)
     rx.start()
+    win = Window(cv2, "hdmi2udp MJPEG", args.size) if show else None
+    seen = 0
     try:
         while rx.is_alive():
             if not show:
                 rx.join(1.0)
                 continue
-            f = rx.take(0.05)
+            seen, f = rx.newest(seen, 0.02)
             if f is not None:
-                img = cv2.imdecode(np.frombuffer(f, np.uint8), cv2.IMREAD_COLOR)
+                img = win.decode(np, f)
                 if img is None:
                     rx.undecodable += 1
                 else:
-                    cv2.imshow("hdmi2udp MJPEG", img)
+                    win.show(img)
                     rx.shown += 1
-            if rx.shown and cv2.waitKey(1) & 0xFF in (27, ord("q")):
+            if not win.poll():
                 break
         else:
             sys.exit("receiver thread stopped")

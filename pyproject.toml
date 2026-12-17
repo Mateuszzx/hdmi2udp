@@ -15,6 +15,9 @@ dependencies = [
 package = false
 
 [dependency-groups]
+app = [                  # scripts/dashboard.py
+    "streamlit>=1.50",
+]
 dev = [
     "cocotb>=2.0",
     "pytest>=8",

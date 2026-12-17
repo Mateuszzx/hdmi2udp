@@ -73,6 +73,8 @@ module hdmi2udp_top #(
     parameter [47:0]  ETH_DST_MAC    = 48'hFF_FF_FF_FF_FF_FF,
     parameter [31:0]  ETH_DST_IP     = {8'd255, 8'd255, 8'd255, 8'd255},
     parameter [15:0]  ETH_PORT       = 16'd5000,              // UDP source and destination
+    parameter [15:0]  ETH_TLM_PORT   = 16'd5010,              // telemetry destination port
+    parameter integer TLM_PERIOD_CYC = 125_000_000 / 2,     // telemetry: 2 records/s
     parameter integer ETH_RST_CYC    = 125_000_000 / 50,    // PHY reset low 20 ms
     parameter integer ETH_WAIT_CYC   = 125_000_000 / 10,    // then 100 ms before data
     // TMDS clock-recovery MMCM bandwidth: "HIGH" tracks source jitter better
@@ -274,6 +276,7 @@ module hdmi2udp_top #(
     wire st_locked, st_present, st_saw_vsync, st_timing_ok;
     wire [49:0] enc_diag_sys;           // MJPEG path diagnostics (see enc_diag.v)
     wire [229:0] pix_meas;              // raw measurements (ILA only)
+    wire [247:0] mon_tlm_sys;           // status for telemetry (clk_sys)
 
     hdmi_monitor #(
         .SYS_HZ(SYS_HZ), .FPS_GATE_CYC(FPS_GATE_CYC), .PCLK_GATE_CYC(PCLK_GATE_CYC),
@@ -292,7 +295,7 @@ module hdmi2udp_top #(
         .tmds_sym(tmds_sym), .tmds_vld(tmds_vld),
         .eye_size(eye_size), .align_err(align_err),
         .enc_diag(enc_diag_sys),
-        .pix_meas(pix_meas)
+        .pix_meas(pix_meas), .tlm(mon_tlm_sys)
     );
 
     // ======================= Ethernet: MJPEG over UDP =======================
@@ -354,6 +357,9 @@ module hdmi2udp_top #(
         .pb_data(pb_data), .pb_pop(pb_pop), .overflow(p_ovf), .level(pkt_level)
     );
 
+    wire         tlm_req, tlm_ack;
+    wire [511:0] tlm_data;
+    wire [15:0]  frames_sent;
     wire [7:0]  gmii_txd;
     wire        gmii_tx_en;
     udp_mjpeg_streamer #(
@@ -363,13 +369,14 @@ module hdmi2udp_top #(
         .ALT_PERIOD_CYC(ETH_ALT_CYC), .ALT_REPEAT(ETH_ALT_REP),
         .SRC_MAC(ETH_SRC_MAC), .DST_MAC(ETH_DST_MAC),
         .SRC_IP(ETH_SRC_IP), .DST_IP(ETH_DST_IP),
-        .SRC_PORT(ETH_PORT), .DST_PORT(ETH_PORT)
+        .SRC_PORT(ETH_PORT), .DST_PORT(ETH_PORT), .TLM_PORT(ETH_TLM_PORT)
     ) u_streamer (
         .clk(clk125), .rst(rst_125), .enable(eth_go), .alt_rate(eth_100fps),
         .live(eth_live),
         .pk_valid(pk_valid), .pk_len(pk_len), .pk_last(pk_last), .pk_pop(pk_pop),
         .pb_data(pb_data), .pb_pop(pb_pop),
-        .txd(gmii_txd), .tx_en(gmii_tx_en), .frames_sent()
+        .txd(gmii_txd), .tx_en(gmii_tx_en), .frames_sent(frames_sent),
+        .tlm_req(tlm_req), .tlm_data(tlm_data), .tlm_ack(tlm_ack)
     );
 
     // ---- MJPEG path health counters -> 7-segment (DIP 6 + DIP 4, settings 3-7)
@@ -389,6 +396,26 @@ module hdmi2udp_top #(
         .src_data({p_ovf, d_v_ovf, d_peak_kb, d_fps_enc, d_brk_pkt, d_brk_enc}),
         .dst_clk(clk_sys), .dst_rst(rst_sys),
         .dst_data(enc_diag_sys), .dst_valid()
+    );
+
+    // ---- telemetry: the same values as the display, as UDP packets
+    wire [247:0] mon_tlm;
+    cdc_bus_handshake #(.W(248)) u_cdc_tlm (
+        .src_clk(clk_sys), .src_rst(rst_sys), .src_data(mon_tlm_sys),
+        .dst_clk(clk125),  .dst_rst(rst_125), .dst_data(mon_tlm), .dst_valid()
+    );
+    wire [7:0] sw125;
+    genvar gd;
+    generate for (gd = 0; gd < 8; gd = gd + 1) begin : g_sw125
+        sync_bit u_sync (.clk(clk125), .d(sw[gd]), .q(sw125[gd]));
+    end endgenerate
+    wire [11:0] temp_code;
+    die_temp u_die_temp (.clk(clk125), .rst(rst_125), .code(temp_code));
+    telemetry #(.PERIOD_CYC(TLM_PERIOD_CYC)) u_telemetry (
+        .clk(clk125), .rst(rst_125), .mon(mon_tlm),
+        .enc_diag({p_ovf, d_v_ovf, d_peak_kb, d_fps_enc, d_brk_pkt, d_brk_enc}),
+        .dip(sw125), .temp_code(temp_code), .frames_sent(frames_sent),
+        .req(tlm_req), .data(tlm_data), .ack(tlm_ack)
     );
 
     rgmii_tx u_rgmii_tx (

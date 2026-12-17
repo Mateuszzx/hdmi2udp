@@ -99,7 +99,8 @@ set_clock_groups -asynchronous \
     -group [get_clocks -include_generated_clocks tmds_rx_clk]
 
 ## clk125 <-> clk_sys come from the same MMCM, so they are timed as related
-## (2 ns between edges). The MJPEG diagnostics cross them through a
+## (2 ns between edges). The MJPEG diagnostics (u_cdc_enc) and
+## the telemetry snapshot (u_cdc_tlm) cross them through a
 ## req/ack handshake (cdc_bus_handshake: data held stable, req/ack double-
 ## synchronised), so only the wire delay matters.
 set_max_delay -datapath_only 8.0 \
@@ -111,6 +112,16 @@ set_max_delay -datapath_only 8.0 \
 set_max_delay -datapath_only 8.0 \
     -from [get_cells -hier -filter {NAME =~ *u_cdc_enc/ack_reg}] \
     -to   [get_cells -hier -filter {NAME =~ *u_cdc_enc/u_ack_sync/sr_reg[0]}]
+
+set_max_delay -datapath_only 8.0 \
+    -from [get_cells -hier -filter {NAME =~ *u_cdc_tlm/hold_reg*}] \
+    -to   [get_cells -hier -filter {NAME =~ *u_cdc_tlm/dst_data_reg*}]
+set_max_delay -datapath_only 8.0 \
+    -from [get_cells -hier -filter {NAME =~ *u_cdc_tlm/req_reg}] \
+    -to   [get_cells -hier -filter {NAME =~ *u_cdc_tlm/u_req_sync/sr_reg[0]}]
+set_max_delay -datapath_only 8.0 \
+    -from [get_cells -hier -filter {NAME =~ *u_cdc_tlm/ack_reg}] \
+    -to   [get_cells -hier -filter {NAME =~ *u_cdc_tlm/u_ack_sync/sr_reg[0]}]
 
 ## Human-speed I/O
 set_false_path -from [get_ports {btn_rst dip_sw[*]}]

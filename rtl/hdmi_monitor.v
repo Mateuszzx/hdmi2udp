@@ -76,7 +76,8 @@ module hdmi_monitor #(
     input  wire [2:0]  align_err,
     // MJPEG path diagnostics, already in the system domain
     input  wire [49:0] enc_diag,       // {p_ovf, v_ovf, peak_kb, fps_enc, brk_pkt, brk_enc}
-    output wire [229:0] pix_meas       // raw measurements for ILA (see layout below)
+    output wire [229:0] pix_meas,      // raw measurements for ILA (see layout below)
+    output reg  [247:0] tlm = 248'd0   // sys_clk, for telemetry.v (layout there)
 );
     // ======================= sys: measurement gates =========================
     localparam integer GF_W = $clog2(FPS_GATE_CYC);
@@ -229,6 +230,13 @@ module hdmi_monitor #(
                             m_h_total  == EXP_H_TOTAL  && m_v_total  == EXP_V_TOTAL;
         end
     end
+
+    // telemetry: without a running pixel clock the last snapshot is stale -> 0
+    wire meas_ok = locked_s && !stale;
+    always @(posedge sys_clk)
+        tlm <= {meas_ok, video_ok, st_saw_vsync, st_timing_ok,
+                meas_ok & m[97], meas_ok & m[96], lock_loss,
+                {226{meas_ok}} & {m[229:116], m_err, m_fps, m_pclk, m[71:0]}};
 
     // ======================= display =======================================
     reg [15:0] val_sel;

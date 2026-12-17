@@ -20,7 +20,7 @@ RTL=(
   "$ROOT/rtl/bin2bcd.v" "$ROOT/rtl/cdc_bus_handshake.v" "$ROOT/rtl/seven_seg_mux.v"
   "$ROOT/rtl/video_timing_gen.v" "$ROOT/rtl/timing_meter.v" "$ROOT/rtl/tmds_symbol_check.v"
   "$ROOT/rtl/tmds_link_diag.v" "$ROOT/rtl/hdmi_monitor.v"
-  "$ROOT/rtl/udp_mjpeg_streamer.v" "$ROOT/rtl/rgmii_tx.v"
+  "$ROOT/rtl/udp_mjpeg_streamer.v" "$ROOT/rtl/rgmii_tx.v" "$ROOT/rtl/telemetry.v" "$ROOT/rtl/die_temp.v"
   "$ROOT/rtl/async_fifo.v" "$ROOT/rtl/sync_fifo.v" "$ROOT/rtl/video_to_axis.v"
   "$ROOT/rtl/jpeg_packetizer.v" "$ROOT/rtl/enc_diag.v" "$ROOT/rtl/mjpeg_encoder.v" "$ROOT/rtl/rgb_to_yuyv.v"
 )
@@ -61,6 +61,7 @@ for tb in "${TBS[@]}"; do
       "$DIGI"/rgb2dvi/src/ClockGen.vhd "$DIGI"/rgb2dvi/src/TMDS_Encoder.vhd \
       "$DIGI"/rgb2dvi/src/OutputSERDES.vhd "$DIGI"/rgb2dvi/src/rgb2dvi.vhd > xvhdl.log
     cp "$DIGI"/dvi2rgb/src/dgl_720p_cea.data .
+    printf 'TIME TEMP VCCINT VCCAUX\n0 45.0 1.0 1.8\n' > design.txt    # XADC model stimulus
     cp "$ROOT"/rtl/mem/*.mem .
     xvlog -nolog "${RTL[@]}" "${MJPEG[@]}" "$ROOT/rtl/clk_gen.v" "$ROOT/rtl/hdmi2udp_top.v" \
       "$ROOT/sim/$tb.v" "$VIVADO_BIN/../data/verilog/src/glbl.v" > xvlog.log
