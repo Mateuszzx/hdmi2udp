@@ -100,8 +100,10 @@ uv run scripts/mjpeg_udp_rx.py --no-show    # stats only
 uv run scripts/mjpeg_udp_rx.py --save dir   # also write every frame as .jpg
 ffplay -f mjpeg -framerate 60 -fflags nobuffer -flags low_delay udp://0.0.0.0:5000
 ```
-Several receivers can listen at the same time. In the stats line, `broken` counts frames
-whose end marker never arrived.
+Several receivers can listen at the same time. Receiving runs in its own thread, so a slow
+window only skips frames (`shown` < `fps`). In the stats line, `broken` counts discarded
+frames (end marker never arrived, packets lost inside, or not decodable) and `dropped`
+counts packets lost in the PC's socket buffer (0 unless the PC is too slow).
 
 **Source:** send 1280×720 @ 60 Hz. A PC works cleanly. A Raspberry Pi 5 causes
 content-dependent TMDS bit errors on this board (see the link diagnostics below).

@@ -12,10 +12,17 @@ header). Frames are cut at the JPEG markers SOI (FF D8) ... EOI (FF D9).
 
 Alternative without this script:  ffplay -f mjpeg -fflags nobuffer udp://0.0.0.0:5000
 
-Stats line: "broken" = frames whose EOI never arrived (a new SOI came first),
-i.e. bytes lost between the encoder and this socket. --save writes every frame.
+A separate thread empties the socket, so slow decoding/drawing cannot make the
+kernel drop packets; the window always shows the newest frame and skips the rest.
+
+Stats line:
+  fps      complete frames received       shown    frames drawn in the window
+  broken   frames discarded: their EOI never arrived (a new SOI came first), or
+           the kernel dropped packets inside them, or they did not decode
+  dropped  packets lost in this PC's socket buffer (receiver too slow)
+--save writes every complete frame.
 """
-import argparse, os, socket, struct, sys, time
+import argparse, os, socket, struct, sys, threading, time
 
 SOI, EOI = b"\xff\xd8", b"\xff\xd9"
 
@@ -23,8 +30,16 @@ SOI, EOI = b"\xff\xd8", b"\xff\xd9"
 class Deframer:
     """Concatenates payloads and returns complete JPEG frames."""
     def __init__(self):
-        self.buf = bytearray()
+        self.buf = bytearray()       # empty, or starts with SOI between feeds
+        self.scan = 0                # no EOI starts before this offset
         self.frames = self.bad = 0
+
+    def gap(self):
+        """Packets were lost here: drop the open frame, wait for the next SOI."""
+        if self.buf:
+            self.bad += 1
+        self.buf.clear()
+        self.scan = 0
 
     def feed(self, data):
         self.buf += data
@@ -33,20 +48,84 @@ class Deframer:
             s = self.buf.find(SOI)
             if s < 0:
                 self.buf.clear()     # junk without a start marker
+                self.scan = 0
                 break
-            e = self.buf.find(EOI, s + 2)
+            e = self.buf.find(EOI, max(s + 2, self.scan))
             if e < 0:
                 del self.buf[:s]
+                self.scan = len(self.buf) - 1   # EOI may be split across packets
                 break
             nxt = self.buf.find(SOI, s + 2, e)
             if nxt >= 0:             # a frame lost its end: resync on the next SOI
                 self.bad += 1
                 del self.buf[:nxt]
+                self.scan = 0
                 continue
             out.append(bytes(self.buf[s:e + 2]))
             del self.buf[:e + 2]
+            self.scan = 0
             self.frames += 1
         return out
+
+
+class LiveReceiver(threading.Thread):
+    """Empties the socket, cuts frames, prints stats; keeps only the newest frame."""
+    SO_RXQ_OVFL = 40                 # Linux: report the socket's drop counter
+
+    def __init__(self, sock, save=None):
+        super().__init__(daemon=True)
+        self.sock, self.save = sock, save
+        self.cond = threading.Condition()
+        self.latest = None
+        self.shown = self.undecodable = 0     # written by the display thread
+        self.ovfl = sys.platform.startswith("linux")
+        if self.ovfl:
+            sock.setsockopt(socket.SOL_SOCKET, self.SO_RXQ_OVFL, 1)
+
+    def take(self, timeout):
+        """Newest frame not taken yet, or None after timeout."""
+        with self.cond:
+            if self.latest is None:
+                self.cond.wait(timeout)
+            f, self.latest = self.latest, None
+            return f
+
+    def recv(self):
+        """(payload, total packets the kernel dropped before this one or None)"""
+        if not self.ovfl:
+            return self.sock.recv(65535), None
+        data, anc, _, _ = self.sock.recvmsg(65535, socket.CMSG_SPACE(4))
+        for level, typ, val in anc:
+            if level == socket.SOL_SOCKET and typ == self.SO_RXQ_OVFL:
+                return data, struct.unpack("=I", val[:4])[0]
+        return data, None
+
+    def run(self):
+        df = Deframer()
+        dropped = pk = nbytes = last_frames = last_shown = 0
+        t0 = time.monotonic()
+        while True:
+            data, drops = self.recv()
+            if drops is not None and drops != dropped:
+                dropped = drops
+                df.gap()
+            pk += 1
+            nbytes += len(data)
+            for f in df.feed(data):
+                if self.save:
+                    with open(os.path.join(self.save, f"rx_{df.frames:05d}.jpg"), "wb") as out:
+                        out.write(f)
+                with self.cond:
+                    self.latest = f
+                    self.cond.notify()
+            dt = time.monotonic() - t0
+            if dt >= 1.0:
+                shown = self.shown
+                print(f"{(df.frames - last_frames) / dt:5.1f} fps  shown {(shown - last_shown) / dt:5.1f}  "
+                      f"{pk / dt:7.0f} pkt/s  {nbytes * 8 / dt / 1e6:6.2f} Mbit/s  frames {df.frames}  "
+                      f"broken {df.bad + self.undecodable}  dropped {dropped}", flush=True)
+                t0, pk, nbytes = time.monotonic(), 0, 0
+                last_frames, last_shown = df.frames, shown
 
 
 def ipv4_checksum_ok(hdr):
@@ -145,28 +224,25 @@ def main():
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8 << 20)
     sock.bind(("0.0.0.0", args.port))
     print(f"listening on UDP port {args.port} (Ctrl+C to stop)")
-    t0, pk, nbytes, last_frames = time.time(), 0, 0, 0
+    rx = LiveReceiver(sock, args.save)
+    rx.start()
     try:
-        while True:
-            data = sock.recv(65535)
-            pk += 1
-            nbytes += len(data)
-            for f in df.feed(data):
-                if args.save:
-                    open(os.path.join(args.save, f"rx_{df.frames:05d}.jpg"), "wb").write(f)
-                if show:
-                    img = cv2.imdecode(np.frombuffer(f, np.uint8), cv2.IMREAD_COLOR)
-                    if img is None:
-                        df.bad += 1
-                        continue
+        while rx.is_alive():
+            if not show:
+                rx.join(1.0)
+                continue
+            f = rx.take(0.05)
+            if f is not None:
+                img = cv2.imdecode(np.frombuffer(f, np.uint8), cv2.IMREAD_COLOR)
+                if img is None:
+                    rx.undecodable += 1
+                else:
                     cv2.imshow("hdmi2udp MJPEG", img)
-                    if cv2.waitKey(1) & 0xFF in (27, ord("q")):
-                        raise KeyboardInterrupt
-            dt = time.time() - t0
-            if dt >= 1.0:
-                print(f"{(df.frames - last_frames) / dt:5.1f} fps  {pk / dt:7.0f} pkt/s  "
-                      f"{nbytes * 8 / dt / 1e6:6.2f} Mbit/s  frames {df.frames}  broken {df.bad}")
-                t0, pk, nbytes, last_frames = time.time(), 0, 0, df.frames
+                    rx.shown += 1
+            if rx.shown and cv2.waitKey(1) & 0xFF in (27, ord("q")):
+                break
+        else:
+            sys.exit("receiver thread stopped")
     except KeyboardInterrupt:
         pass
 
