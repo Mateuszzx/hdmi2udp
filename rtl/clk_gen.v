@@ -6,11 +6,13 @@
 // Plain MMCME2_BASE instead of a Clocking Wizard IP so the project stays
 // re-creatable from sources only. VCO = 100 MHz * 10 = 1000 MHz.
 //
-// Placement note: clk100 (H4), the HDMI RX clock (K4) and the HDMI TX pins are
-// all in bank 35 / clock region X1Y1, which has only ONE MMCM and ONE PLL.
-// dvi2rgb needs that MMCM and rgb2dvi that PLL (BUFIO/BUFR must share the region
-// with the TMDS IOs). So this MMCM is fed through a BUFG and may live in any
-// other region - without it the placer fails with [Place 30-575].
+// Placement note: clk100 (H4) and the HDMI RX clock (K4) are in bank 35 /
+// clock region X1Y1, which has only ONE MMCM and ONE PLL. dvi2rgb needs that
+// MMCM (BUFIO/BUFR must share the region with the TMDS IOs). So this MMCM is
+// fed through a BUFG and may live in any other region - without it the placer
+// fails with [Place 30-575]. Vivado currently puts it in X1Y0; that is the
+// DDR3 bank-34 region, whose MMCM and PLL a MIG would need, so a MIG design
+// must LOC this MMCM elsewhere (e.g. X0Y0/X0Y1).
 // -----------------------------------------------------------------------------
 `default_nettype none
 module clk_gen (

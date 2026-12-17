@@ -4,7 +4,6 @@
 //
 //   video_timing_gen --> rgb2dvi (TB, "Raspberry Pi") ==TMDS==> hdmi2udp_top
 //        (74.25 MHz)                                      dvi2rgb -> monitor
-//                                                         rgb2dvi -> HDMI OUT
 //
 // Raster: 64x32 active, 200 px HBLANK (dvi2rgb needs >= 128 consecutive
 // control tokens per line to align), 264x62 total -> 3.6 us lines.
@@ -14,7 +13,6 @@
 //   * pLocked, LED "valid video", LED "timing OK"
 //   * every received pixel equals the transmitted colour bar (DVI {R,B,G})
 //   * measured pixel clock (74.25 MHz) via the CDC snapshot
-//   * HDMI OUT is driven (TMDS clock toggling)
 //   * telemetry record: measured values and die temperature (sim.sh: 45 C)
 // -----------------------------------------------------------------------------
 `timescale 1ps/1ps
@@ -59,8 +57,6 @@ module tb_top;
     wire [7:0] led, seg;
     wire [3:0] seg_en;
     wire       scl, sda, hpd;
-    wire       out_clk_p, out_clk_n;
-    wire [2:0] out_p, out_n;
     pullup (scl);
     pullup (sda);
 
@@ -78,8 +74,6 @@ module tb_top;
         .hdmi_rx_clk_p(tx_clk_p), .hdmi_rx_clk_n(tx_clk_n),
         .hdmi_rx_p(tx_p), .hdmi_rx_n(tx_n),
         .hdmi_rx_scl(scl), .hdmi_rx_sda(sda), .hdmi_rx_hpd(hpd),
-        .hdmi_tx_clk_p(out_clk_p), .hdmi_tx_clk_n(out_clk_n),
-        .hdmi_tx_p(out_p), .hdmi_tx_n(out_n),
         .eth_txc(), .eth_txd(), .eth_tx_ctl(), .eth_rst_n()
     );
 
@@ -134,10 +128,6 @@ module tb_top;
         if (u_top.u_monitor.u_diag.link_bad_q   != 3'b000 ||
             u_top.u_monitor.u_diag.strict_bad_q != 3'b000) sym_bad = sym_bad + 1;
     end
-
-    // HDMI OUT activity
-    integer out_clk_edges = 0;
-    always @(posedge out_clk_p) out_clk_edges = out_clk_edges + 1;
 
     task expect_true(input cond, input [8*32-1:0] what);
         begin
@@ -209,7 +199,6 @@ module tb_top;
         expect_true(tlm_rec[319:304] == HA && tlm_rec[271:256] == VA, "telemetry: active size");
         expect_true(tlm_rec[335:320] >= 7423 && tlm_rec[335:320] <= 7427, "telemetry: pixel clock");
         expect_true(tlm_rec[351:336] >= 2582 && tlm_rec[351:336] <= 2590, "telemetry: 45 C");
-        expect_true(out_clk_edges > 1000, "HDMI OUT TMDS clock running");
 
         if (errors == 0) $display("TEST PASSED: tb_top");
         else             $display("TEST FAILED: tb_top, %0d errors", errors);

@@ -1,14 +1,13 @@
 // -----------------------------------------------------------------------------
-// hdmi2udp_top: HDMI IN -> HDMI OUT passthrough + live MJPEG over gigabit
-// Ethernet (UDP), with timing / link / encoder diagnostics on LEDs and the
+// hdmi2udp_top: HDMI IN -> live MJPEG over gigabit Ethernet (UDP), with timing / link / encoder diagnostics on LEDs and the
 // 7-segment display.
 // Board: Numato Mimas A7 (xc7a50tfgg484-1), V2.0/V3.x (RTL8211E) revision.
 //
-//   HDMI IN -> dvi2rgb -> [DIP 5: colour bars] -> rgb2dvi -> HDMI OUT
-//                                  |
-//                                  +-> video_to_axis -> rgb_to_yuyv -> mjpegZero
-//                                      -> jpeg_packetizer -> udp_mjpeg_streamer
-//                                      -> rgmii_tx -> RTL8211E (1000 Mb/s)
+//   HDMI IN -> dvi2rgb -> [DIP 5: colour bars] -> video_to_axis -> rgb_to_yuyv
+//           -> mjpegZero -> jpeg_packetizer -> udp_mjpeg_streamer
+//           -> rgmii_tx -> RTL8211E (1000 Mb/s)
+// (HDMI OUT is not used: it was only a bring-up aid. Leaving rgb2dvi out frees
+// the PLL of clock region X1Y0, which the DDR3 MIG will need.)
 //
 // LEDs (LD0..LD7)
 //   0  sys heartbeat, 1 Hz (clk_sys from MMCM)  -> clocks/bitstream alive
@@ -24,7 +23,7 @@
 //   DIP 1-3  7-segment setting 0..7 (DIP 3 = MSB, see hdmi_monitor.v)
 //   DIP 4    raw mode: show values even without valid frames;
 //            on the diagnostics page: strict symbol counts / encoder counters
-//   DIP 5    HDMI OUT (and the live JPEG stream) show internal 720p colour
+//   DIP 5    the live JPEG stream shows internal 720p colour
 //            bars instead of the input (clocked by the recovered PixelClk,
 //            so a source must be present)
 //   DIP 6    7-segment diagnostics page (TMDS link + MJPEG path)
@@ -40,7 +39,7 @@
 //           each picture ETH_FRAME_REP times.
 //
 // Third-party sources (fetched by scripts/setup.sh, not in git):
-//   ip/vivado-library/ip/dvi2rgb/src, rgb2dvi/src  (Digilent; dvi2rgb.vhd,
+//   ip/vivado-library/ip/dvi2rgb/src  (Digilent; dvi2rgb.vhd,
 //     TMDS_Decoder.vhd, TMDS_Clocking.vhd replaced by the patched copies in
 //     rtl/vendor/ - same entity names, extra debug ports / MMCM bandwidth)
 //   ip/mjpegZero/rtl  (Apache-2.0 + Commons Clause: non-commercial only)
@@ -111,12 +110,6 @@ module hdmi2udp_top #(
     inout  wire       hdmi_rx_scl,
     inout  wire       hdmi_rx_sda,
     output wire       hdmi_rx_hpd,
-
-    // HDMI OUT (source)
-    output wire       hdmi_tx_clk_p,
-    output wire       hdmi_tx_clk_n,
-    output wire [2:0] hdmi_tx_p,
-    output wire [2:0] hdmi_tx_n,
 
     // Gigabit Ethernet (RTL8211E, RGMII) - transmit only
     output wire       eth_txc,
@@ -227,42 +220,16 @@ module hdmi2udp_top #(
     );
 
     reg  [23:0] out_data = 24'd0;
-    reg         out_de = 1'b0, out_hs = 1'b0, out_vs = 1'b0;
+    reg         out_de = 1'b0;
     always @(posedge PixelClk) begin
         if (pat_sel) begin
             out_data <= {pat_rgb[23:16], pat_rgb[7:0], pat_rgb[15:8]};  // -> {R,B,G}
             out_de   <= pat_de;
-            out_hs   <= pat_hs;
-            out_vs   <= pat_vs;
         end else begin
             out_data <= vid_pData;
             out_de   <= vid_pVDE;
-            out_hs   <= vid_pHSync;
-            out_vs   <= vid_pVSync;
         end
     end
-
-    // ======================= HDMI transmitter (loopback) ====================
-    rgb2dvi #(
-        .kGenerateSerialClk(1'b1),
-        .kClkPrimitive     ("PLL"),    // VCO = 74.25 MHz * (2+1)*5 = 1114 MHz
-        .kClkRange         (2),
-        .kRstActiveHigh    (1'b1),
-        .kD0Swap(1'b0), .kD1Swap(1'b0), .kD2Swap(1'b0), .kClkSwap(1'b0)
-    ) u_rgb2dvi (
-        .TMDS_Clk_p (hdmi_tx_clk_p),
-        .TMDS_Clk_n (hdmi_tx_clk_n),
-        .TMDS_Data_p(hdmi_tx_p),
-        .TMDS_Data_n(hdmi_tx_n),
-        .aRst       (~pLocked),
-        .aRst_n     (pLocked),
-        .vid_pData  (out_data),
-        .vid_pVDE   (out_de),
-        .vid_pHSync (out_hs),
-        .vid_pVSync (out_vs),
-        .PixelClk   (PixelClk),
-        .SerialClk  (1'b0)
-    );
 
     // ======================= measurement & display ==========================
     wire [3:0] sel;                     // [2:0] display select, [3] raw mode
@@ -322,7 +289,7 @@ module hdmi2udp_top #(
     sync_bit u_sync_src (.clk(clk125), .d(sw[6]), .q(eth_rom));
     wire        eth_live = !eth_rom;
 
-    // ---- live path: HDMI OUT picture -> JPEG -> packets (125 MHz) ----
+    // ---- live path: input or colour bars -> JPEG -> packets (125 MHz) ----
     // admit frames only with a valid 1280x720 input or the internal pattern
     wire        enc_gate = pat_sel | st_timing_ok;      // async, synced inside
     wire [23:0] v_tdata;

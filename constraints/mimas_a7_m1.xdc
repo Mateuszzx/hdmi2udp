@@ -80,19 +80,9 @@ set_false_path -to [get_ports {eth_txc eth_txd[*] eth_tx_ctl eth_rst_n}]
 # pins double as configuration straps sampled when we release its reset.
 set_property BITSTREAM.CONFIG.UNUSEDPIN Pullnone [current_design]
 
-## ---------------- HDMI OUT (source) ----------------
-set_property -dict {PACKAGE_PIN L3 IOSTANDARD TMDS_33} [get_ports hdmi_tx_clk_p]
-set_property -dict {PACKAGE_PIN K3 IOSTANDARD TMDS_33} [get_ports hdmi_tx_clk_n]
-set_property -dict {PACKAGE_PIN B1 IOSTANDARD TMDS_33} [get_ports {hdmi_tx_p[0]}]
-set_property -dict {PACKAGE_PIN A1 IOSTANDARD TMDS_33} [get_ports {hdmi_tx_n[0]}]
-set_property -dict {PACKAGE_PIN E1 IOSTANDARD TMDS_33} [get_ports {hdmi_tx_p[1]}]
-set_property -dict {PACKAGE_PIN D1 IOSTANDARD TMDS_33} [get_ports {hdmi_tx_n[1]}]
-set_property -dict {PACKAGE_PIN G1 IOSTANDARD TMDS_33} [get_ports {hdmi_tx_p[2]}]
-set_property -dict {PACKAGE_PIN F1 IOSTANDARD TMDS_33} [get_ports {hdmi_tx_n[2]}]
-
 ## ---------------- timing exceptions ----------------
 ## Board clock (+ MMCM 200/100 MHz) and recovered pixel clock (+ everything
-## derived from it inside dvi2rgb/rgb2dvi) are unrelated. All crossings go
+## derived from it inside dvi2rgb) are unrelated. All crossings go
 ## through sync_bit / reset_sync / cdc_bus_handshake or Digilent's SyncAsync.
 set_clock_groups -asynchronous \
     -group [get_clocks -include_generated_clocks clk100] \

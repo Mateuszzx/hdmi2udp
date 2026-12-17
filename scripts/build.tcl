@@ -76,13 +76,9 @@ foreach f {DVI_Constants SyncAsync SyncAsyncReset SyncBase GlitchFilter ResyncTo
 # patched copies (extra debug ports for the link diagnostics), same entity names
 read_vhdl [list [file join $root rtl vendor TMDS_Decoder.vhd] [file join $root rtl vendor TMDS_Clocking.vhd] \
                 [file join $root rtl vendor dvi2rgb.vhd]]
-foreach f {ClockGen TMDS_Encoder OutputSERDES rgb2dvi} {
-    read_vhdl [file join $digi rgb2dvi src $f.vhd]
-}
 
 read_xdc [file join $root constraints mimas_a7_m1.xdc]
 read_xdc -ref dvi2rgb [file join $digi dvi2rgb src dvi2rgb.xdc]
-read_xdc -ref rgb2dvi [file join $digi rgb2dvi src rgb2dvi.xdc]
 
 set edid [file join $digi dvi2rgb src dgl_720p_cea.data]
 set mem [file join $root rtl mem test_mjpeg.mem]

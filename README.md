@@ -1,15 +1,15 @@
 # hdmi2udp — HDMI → MJPEG → UDP on a Numato Mimas A7
 
 Captures 1280×720p60 HDMI on a Numato Mimas A7 (Artix-7 `xc7a50tfgg484-1`, RTL8211E PHY),
-passes it through to HDMI OUT, JPEG-encodes every frame in the FPGA and streams it over
+JPEG-encodes every frame in the FPGA and streams it over
 gigabit Ethernet as UDP to a PC: 720p at 60 fps, roughly 25–100 Mbit/s depending on the content.
 
 ```
-HDMI IN ─ dvi2rgb ─┬─[DIP 5: colour bars]─ rgb2dvi ─ HDMI OUT
-                   │
-                   └─ video_to_axis ─ rgb_to_yuyv ─ mjpegZero (Q90, 4:2:2)
-                        ─ jpeg_packetizer ─ udp_mjpeg_streamer ─ rgmii_tx ─ RTL8211E ─ PC
+HDMI IN ─ dvi2rgb ─[DIP 5: colour bars]─ video_to_axis ─ rgb_to_yuyv ─ mjpegZero (Q90, 4:2:2)
+        ─ jpeg_packetizer ─ udp_mjpeg_streamer ─ rgmii_tx ─ RTL8211E ─ PC
 ```
+
+The HDMI OUT connector is not used (it was only a bring-up aid).
 
 The original plan and board bring-up notes are in `Mimas_A7_getting_started_HDMI_capture.md`.
 
@@ -146,7 +146,7 @@ DIP 1–3 (DIP 3 is the most significant bit).
 |---|---|
 | 1–3 | 7-segment setting 0–7 |
 | 4 | raw mode: show values even without valid frames; on the diagnostics page it selects strict symbol counts and the encoder counters |
-| 5 | colour bars on HDMI OUT **and** in the live stream (needs a source for the pixel clock) |
+| 5 | colour bars instead of the input in the live stream (needs a source for the pixel clock) |
 | 6 | diagnostics page |
 | 7 | Ethernet source: OFF = live HDMI, ON = built-in test sequence |
 | 8 | test-sequence frame rate: OFF = 60 fps, ON = 100 fps |
@@ -191,7 +191,7 @@ How to read the diagnostics:
 
 ```bash
 scripts/sim.sh                 # all unit testbenches (a few minutes)
-scripts/sim.sh tb_top          # full chain with real dvi2rgb/rgb2dvi + UNISIM (~8 min)
+scripts/sim.sh tb_top          # full chain: TB rgb2dvi source -> real dvi2rgb + UNISIM (~8 min)
 GUI=1 scripts/sim.sh tb_top    # with waveforms
 ```
 Every testbench is self-checking and prints `TEST PASSED` / `TEST FAILED`; `sim.sh` ends
@@ -208,7 +208,7 @@ with `ALL PASSED` or `SOME TESTS FAILED`.
 | `tb_enc_diag` | JPEG marker checkers, fps, peak level |
 | `tb_rgb_to_yuyv` | bit-identical to mjpegZero's own converter (200k random pixels, backpressure) |
 | `tb_hdmi_jpeg` | video → encoder → packetizer → UDP; the JPEGs are decoded and the colour bars checked |
-| `tb_top` | whole design: TMDS in → measurement, passthrough pixels, link diagnostics, live JPEG frames over Ethernet, telemetry record incl. die temperature |
+| `tb_top` | whole design: TMDS in → measurement, received pixels, link diagnostics, live JPEG frames over Ethernet, telemetry record incl. die temperature |
 
 For `tb_top`, `sim.sh` compiles two simulation-only patched copies of Digilent files; the
 originals and the synthesized design are untouched:
@@ -291,18 +291,20 @@ pyproject.toml, uv.lock Python tools' and test dependencies (uv)
 .env.example            network settings template (copied to the git-ignored .env)
 LICENSE                 Apache-2.0 (own code; third-party licences: see "Licence")
 ip/                     third-party, not in git (scripts/setup.sh):
-  vivado-library/       Digilent dvi2rgb + rgb2dvi (sparse checkout)
+  vivado-library/       Digilent dvi2rgb (design) + rgb2dvi (tb_top source)
   mjpegZero/            JPEG encoder
   bscan_spi/            JTAG-to-SPI proxy for flashing over USB
 ```
 
 ## Design notes
 
-**Clocking.** The board clock (H4), the HDMI RX clock (K4) and the HDMI TX pins share
-clock region X1Y1, which has one MMCM and one PLL:
-- `dvi2rgb` takes the MMCM (bandwidth `HIGH`, which tracks source jitter better);
-- `rgb2dvi` takes the PLL (keep `kClkPrimitive="PLL"`);
-- `clk_gen`'s MMCM is fed through a BUFG so it can sit in another region.
+**Clocking.** The board clock (H4) and the HDMI RX clock (K4) share clock region X1Y1,
+which has one MMCM and one PLL:
+- `dvi2rgb` takes the X1Y1 MMCM (bandwidth `HIGH`, which tracks source jitter better);
+- `clk_gen`'s MMCM is fed through a BUFG so it can sit in another region; Vivado
+  currently places it in X1Y0.
+- X1Y0 is the clock region of the DDR3 bank (34). A DDR3 MIG needs its MMCM and PLL, so
+  `clk_gen` must then be LOCed to another region (X0Y0, X0Y1 or X0Y2 are free).
 
 **Ethernet.**
 - Transmit only, 1000 Mb/s RGMII.
@@ -321,7 +323,7 @@ or faster.
 +0.3 ns). The 125 MHz ↔ 100 MHz diagnostics crossing has an explicit `set_max_delay
 -datapath_only` constraint in the XDC.
 
-**Resources** (`xc7a50t`): about 4.1k LUTs (13 %), 5.6k FFs, 50.5 of 75 BRAM tiles,
+**Resources** (`xc7a50t`): about 3.9k LUTs (12 %), 5.5k FFs, 50.5 of 75 BRAM tiles,
 20 of 120 DSPs.
 
 ## Credits
@@ -333,7 +335,8 @@ This project builds on the work of others:
   used unmodified from `ip/mjpegZero/rtl/`. `rtl/rgb_to_yuyv.v` is derived from its
   `rtl/rgb_to_ycbcr.v`: re-pipelined for 125 MHz, with bit-identical output.
 - **Digilent** (https://github.com/Digilent/vivado-library, commit `0362ce7`) provides the HDMI
-  receiver `dvi2rgb` and transmitter `rgb2dvi`, and the EDID `dgl_720p_cea.data`.
+  receiver `dvi2rgb` and the EDID `dgl_720p_cea.data`; its transmitter `rgb2dvi` is used only
+  as the HDMI source in the `tb_top` simulation.
   `rtl/vendor/dvi2rgb.vhd`, `TMDS_Decoder.vhd` and `TMDS_Clocking.vhd` are modified copies;
   each change is marked `HDMI2UDP PATCH`.
 - **Numato Lab** provides the Mimas A7 board, schematic and reference constraints. Pin
@@ -343,8 +346,8 @@ This project builds on the work of others:
 
 ## Limits
 
-- **Input resolution:** only 1280×720 is encoded (`ENC_W`/`ENC_H`). Other resolutions still
-  pass through to HDMI OUT and are measured.
+- **Input resolution:** only 1280×720 is encoded (`ENC_W`/`ENC_H`). Other resolutions are
+  still measured and reported.
 - **The EDID** (`dgl_720p_cea.data`, from Digilent) advertises a DVI sink with 720p
   preferred, so sources send plain RGB without HDMI data islands.
 - **Commercial use** needs mjpegZero's licensor's permission (see *Licence*).
