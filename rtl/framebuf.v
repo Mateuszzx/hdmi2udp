@@ -1,7 +1,15 @@
 // -----------------------------------------------------------------------------
-// framebuf: triple-buffered 4:2:0 frame store in DDR3.
+// framebuf: triple-buffered 4:2:0 frame store in DDR3 (layout: fb_writer.v).
 //   YUYV in (clk, no backpressure) -> fb_writer -> async FIFO -> ddr_port (ui_clk)
-//   ddr_port -> async FIFO -> fb_reader -> YUYV out (clk, with backpressure)
+//   read side (rclk): word addresses in -> ddr_port -> data back in order.
+// The reader itself sits outside, on the rclk side: fb_reader (raster YUYV,
+// MJPEG) or h264_feed (macroblocks, H.264). It must keep at most 448 words
+// in flight (requested, data not yet popped): the FIFOs are 512 deep and the
+// data FIFO is never checked for space.
+// Frame bookkeeping crosses with cdc_bus_handshake (u_cdc_fb*): the newest
+// complete buffer (done_buf + done_toggle) to rclk, the buffer the reader is
+// on (rd_buf) back to clk. A late rd_buf is harmless: the writer also avoids
+// done_buf, and the reader only ever starts on done_buf.
 // The async FIFOs are named u_afifo_* (constraints/mimas_a7_m1.xdc bounds
 // their Gray-pointer crossings).
 // -----------------------------------------------------------------------------
@@ -19,16 +27,20 @@ module framebuf #(
     input  wire         s_tvalid,
     input  wire         s_tuser,
     input  wire         s_tlast,
-    // YUYV out
-    output wire [15:0]  m_tdata,
-    output wire         m_tvalid,
-    input  wire         m_tready,
-    output wire         m_tlast,
-    output wire         m_tuser,
     // status (clk)
     output wire [15:0]  frames_w,
-    output wire [15:0]  frames_r,
     output wire [31:0]  dropped,
+    // read side (rclk)
+    input  wire         rclk,
+    input  wire         rrst,
+    output wire [1:0]   done_buf,
+    output wire         done_toggle,
+    input  wire [1:0]   rd_buf,
+    input  wire [23:0]  q_addr,
+    input  wire         q_valid,
+    output wire [127:0] r_data,
+    output wire         r_valid,
+    input  wire         r_pop,
     // MIG user interface
     input  wire         ui_clk,
     input  wire         ui_rst,
@@ -45,8 +57,8 @@ module framebuf #(
     input  wire [127:0] app_rd_data,
     input  wire         app_rd_data_valid
 );
-    wire [1:0]   rd_buf, done_buf;
-    wire         done_toggle;
+    wire [1:0]   rd_buf_w, done_buf_w;
+    wire         done_toggle_w;
 
     // ---- writer
     wire [151:0] w_data, w_dout;
@@ -55,7 +67,7 @@ module framebuf #(
         .clk(clk), .rst(rst),
         .s_tdata(s_tdata), .s_tvalid(s_tvalid), .s_tuser(s_tuser), .s_tlast(s_tlast),
         .w_data(w_data), .w_valid(w_valid), .w_full(w_full),
-        .rd_buf(rd_buf), .done_buf(done_buf), .done_toggle(done_toggle),
+        .rd_buf(rd_buf_w), .done_buf(done_buf_w), .done_toggle(done_toggle_w),
         .frames(frames_w), .dropped(dropped)
     );
     async_fifo #(.W(152), .AW(9)) u_afifo_w (
@@ -63,27 +75,28 @@ module framebuf #(
         .rclk(ui_clk), .rrst(ui_rst), .dout(w_dout), .dout_valid(w_dvalid), .rd_en(w_pop)
     );
 
-    // ---- reader
-    wire [23:0]  q_addr, q_dout;
-    wire         q_valid, q_dvalid, q_pop;
-    wire [127:0] r_din, r_dout;
-    wire         r_wr, r_dvalid, r_pop;
-    fb_reader #(.IMG_W(IMG_W), .IMG_H(IMG_H), .LINE_LOG2(LINE_LOG2), .BUF_LOG2(BUF_LOG2),
-                .MAX_OUT(448)) u_rd (
-        .clk(clk), .rst(rst),
-        .done_buf(done_buf), .done_toggle(done_toggle), .rd_buf(rd_buf),
-        .q_addr(q_addr), .q_valid(q_valid),
-        .r_data(r_dout), .r_valid(r_dvalid), .r_pop(r_pop),
-        .m_tdata(m_tdata), .m_tvalid(m_tvalid), .m_tready(m_tready),
-        .m_tlast(m_tlast), .m_tuser(m_tuser), .frames(frames_r)
+    // ---- frame bookkeeping between clk and rclk
+    cdc_bus_handshake #(.W(3)) u_cdc_fbdone (
+        .src_clk(clk), .src_rst(rst), .src_data({done_toggle_w, done_buf_w}),
+        .dst_clk(rclk), .dst_rst(rrst), .dst_data({done_toggle, done_buf}), .dst_valid()
     );
+    cdc_bus_handshake #(.W(2)) u_cdc_fbrd (
+        .src_clk(rclk), .src_rst(rrst), .src_data(rd_buf),
+        .dst_clk(clk), .dst_rst(rst), .dst_data(rd_buf_w), .dst_valid()
+    );
+
+    // ---- read requests and data
+    wire [23:0]  q_dout;
+    wire         q_dvalid, q_pop;
+    wire [127:0] r_din;
+    wire         r_wr;
     async_fifo #(.W(24), .AW(9)) u_afifo_q (
-        .wclk(clk), .wrst(rst), .din(q_addr), .wr_en(q_valid), .full(),
+        .wclk(rclk), .wrst(rrst), .din(q_addr), .wr_en(q_valid), .full(),
         .rclk(ui_clk), .rrst(ui_rst), .dout(q_dout), .dout_valid(q_dvalid), .rd_en(q_pop)
     );
     async_fifo #(.W(128), .AW(9)) u_afifo_r (
         .wclk(ui_clk), .wrst(ui_rst), .din(r_din), .wr_en(r_wr), .full(),
-        .rclk(clk), .rrst(rst), .dout(r_dout), .dout_valid(r_dvalid), .rd_en(r_pop)
+        .rclk(rclk), .rrst(rrst), .dout(r_data), .dout_valid(r_valid), .rd_en(r_pop)
     );
 
     // ---- MIG side

@@ -1,5 +1,5 @@
 // -----------------------------------------------------------------------------
-// tb_framebuf: framebuf (fb_writer + async FIFOs + ddr_port + fb_reader) with a
+// tb_framebuf: framebuf (fb_writer + async FIFOs + ddr_port) + fb_reader with a
 // behavioural MIG native-port model (as in tb_ddr3_memtest: random app_rdy /
 // app_wdf_rdy, in-order reads after 10..41 cycles), 64x32 frames,
 // clk 125 MHz, ui_clk 100 MHz.
@@ -43,17 +43,30 @@ module tb_framebuf;
     reg  [127:0] app_rd_data = 0;
     reg          app_rd_data_valid = 0;
 
+    wire [1:0]   done_buf, rd_buf;
+    wire         done_toggle, q_valid, r_valid, r_pop;
+    wire [23:0]  q_addr;
+    wire [127:0] r_data;
     framebuf #(.IMG_W(W), .IMG_H(H), .LINE_LOG2(LINE_LOG2), .BUF_LOG2(BUF_LOG2)) dut (
         .clk(clk), .rst(rst),
         .s_tdata(s_tdata), .s_tvalid(s_tvalid), .s_tuser(s_tuser), .s_tlast(s_tlast),
-        .m_tdata(m_tdata), .m_tvalid(m_tvalid), .m_tready(m_tready),
-        .m_tlast(m_tlast), .m_tuser(m_tuser),
-        .frames_w(frames_w), .frames_r(frames_r), .dropped(dropped),
+        .frames_w(frames_w), .dropped(dropped),
+        .rclk(clk), .rrst(rst),
+        .done_buf(done_buf), .done_toggle(done_toggle), .rd_buf(rd_buf),
+        .q_addr(q_addr), .q_valid(q_valid), .r_data(r_data), .r_valid(r_valid), .r_pop(r_pop),
         .ui_clk(ui_clk), .ui_rst(ui_rst), .calib_done(calib),
         .app_addr(app_addr), .app_cmd(app_cmd), .app_en(app_en),
         .app_wdf_data(app_wdf_data), .app_wdf_wren(app_wdf_wren), .app_wdf_end(app_wdf_end),
         .app_wdf_mask(app_wdf_mask), .app_rdy(app_rdy), .app_wdf_rdy(app_wdf_rdy),
         .app_rd_data(app_rd_data), .app_rd_data_valid(app_rd_data_valid)
+    );
+    fb_reader #(.IMG_W(W), .IMG_H(H), .LINE_LOG2(LINE_LOG2), .BUF_LOG2(BUF_LOG2)) u_rd (
+        .clk(clk), .rst(rst),
+        .done_buf(done_buf), .done_toggle(done_toggle), .rd_buf(rd_buf),
+        .q_addr(q_addr), .q_valid(q_valid),
+        .r_data(r_data), .r_valid(r_valid), .r_pop(r_pop),
+        .m_tdata(m_tdata), .m_tvalid(m_tvalid), .m_tready(m_tready),
+        .m_tlast(m_tlast), .m_tuser(m_tuser), .frames(frames_r)
     );
 
     // ---------------- picture

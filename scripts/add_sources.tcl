@@ -43,6 +43,16 @@ foreach f {bram_sdp input_buffer dct_1d dct_2d quantizer huffman_encoder bitstre
     lappend mjz_files [file join $mjz $f.v]
 }
 add_if_missing sources_1 $mjz_files
+# hardh264 H.264 encoder (ip/hardh264, BSD) + our patched slice header / top level
+set h264 [file join $root ip hardh264 src]
+set h264_files {}
+foreach f {misc h264components h264intra4x4 h264intra8x8cc h264coretransform h264dctransform
+           h264quantise h264dequantise h264invtransform h264recon h264buffer h264cavlc h264tobytes} {
+    lappend h264_files [file join $h264 $f.vhd]
+}
+lappend h264_files [file join $root rtl vendor hardh264 h264header_slice.vhd] \
+                   [file join $root rtl vendor hardh264 h264_enc_core.vhd]
+add_if_missing sources_1 $h264_files
 
 set vhd {}
 foreach f {DVI_Constants SyncAsync SyncAsyncReset SyncBase GlitchFilter ResyncToBUFG

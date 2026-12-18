@@ -3,6 +3,8 @@
 //                               -> 100 MHz (system / measurement / display)
 //                               -> 125 MHz (Ethernet data) + 125 MHz +90 deg
 //                                  (RGMII TXC, see below)
+//                               -> 50 MHz (hardh264 CLK; its CLK2 is clk_sys:
+//                                  same MMCM, rising edges aligned)
 // Plain MMCME2_BASE instead of a Clocking Wizard IP so the project stays
 // re-creatable from sources only. VCO = 100 MHz * 10 = 1000 MHz.
 //
@@ -18,7 +20,8 @@ module clk_gen (
     input  wire clk100_in,   // from pin H4 (IBUF inferred)
     input  wire rst,         // active-high MMCM reset (tie 0 normally)
     output wire clk200,
-    output wire clk_sys,     // 100 MHz, deskewed vs. nothing - just clean
+    output wire clk_sys,
+    output wire clk50,       // H.264 encoders' CLK (clk_sys = their CLK2)     // 100 MHz, deskewed vs. nothing - just clean
     output wire clk125,      // 125 MHz, RGMII TX data clock (gigabit Ethernet)
     // RGMII TXC source: 125 MHz shifted +90 deg (= 2 ns). The Mimas A7's
     // RTL8211E has no internal TX delay, so the FPGA provides it (verified on
@@ -30,7 +33,7 @@ module clk_gen (
     wire clk100_bufg;
 
     BUFG u_bufg_in (.I(clk100_in), .O(clk100_bufg));
-    wire clk200_unbuf, clk_sys_unbuf, clk125_unbuf, clk125_90_unbuf;
+    wire clk200_unbuf, clk_sys_unbuf, clk125_unbuf, clk125_90_unbuf, clk50_unbuf;
 
     MMCME2_BASE #(
         .BANDWIDTH         ("OPTIMIZED"),
@@ -50,6 +53,9 @@ module clk_gen (
         .CLKOUT3_DIVIDE    (8),        // 125 MHz, +90 deg = +2 ns
         .CLKOUT3_DUTY_CYCLE(0.5),
         .CLKOUT3_PHASE     (90.0),
+        .CLKOUT4_DIVIDE    (20),       // 50 MHz
+        .CLKOUT4_DUTY_CYCLE(0.5),
+        .CLKOUT4_PHASE     (0.0),
         .REF_JITTER1       (0.010),
         .STARTUP_WAIT      ("FALSE")
     ) u_mmcm (
@@ -63,7 +69,7 @@ module clk_gen (
         .CLKOUT1B (),
         .CLKOUT2  (clk125_unbuf), .CLKOUT2B(),
         .CLKOUT3  (clk125_90_unbuf), .CLKOUT3B(),
-        .CLKOUT4  (), .CLKOUT5 (), .CLKOUT6(),
+        .CLKOUT4  (clk50_unbuf), .CLKOUT5 (), .CLKOUT6(),
         .LOCKED   (locked),
         .PWRDWN   (1'b0),
         .RST      (rst)
@@ -71,6 +77,7 @@ module clk_gen (
 
     BUFG u_bufg_200 (.I(clk200_unbuf),  .O(clk200));
     BUFG u_bufg_sys (.I(clk_sys_unbuf), .O(clk_sys));
+    BUFG u_bufg_50  (.I(clk50_unbuf),   .O(clk50));
     BUFG u_bufg_125 (.I(clk125_unbuf),  .O(clk125));
     BUFG u_bufg_txc (.I(clk125_90_unbuf), .O(clk125_txc));
 endmodule

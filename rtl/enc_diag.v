@@ -13,11 +13,14 @@
 //   v_ovf / p_ovf: sticky overflow flags of video_to_axis / jpeg_packetizer
 // All counters are cumulative since reset (fps_enc: last full second) and
 // saturate at 0xFFFF / 0xFF.
+// JPEG = 0 (H.264 stream): no marker checks (brk_* stay 0), fps_enc counts
+// frame_tick pulses instead of EOI markers.
 // -----------------------------------------------------------------------------
 `default_nettype none
 module enc_diag #(
     parameter integer CLK_HZ  = 125_000_000,
-    parameter integer LEVEL_W = 16           // packet-buffer level width (bytes)
+    parameter integer LEVEL_W = 16,          // packet-buffer level width (bytes)
+    parameter [0:0]   JPEG    = 1'b1
 ) (
     input  wire               clk,
     input  wire               rst,
@@ -31,6 +34,7 @@ module enc_diag #(
     // overflow flags (v_ovf may be from another clock: synchronised here)
     input  wire               v_ovf_async,
     input  wire               p_ovf,
+    input  wire               frame_tick,    // JPEG = 0: one pulse per encoded frame
     output reg  [15:0]        brk_enc = 16'd0,
     output reg  [15:0]        brk_pkt = 16'd0,
     output reg  [7:0]         fps_enc = 8'd0,
@@ -44,10 +48,10 @@ module enc_diag #(
     // ---- JPEG marker checkers ------------------------------------------------
     reg e_ff = 1'b0, e_open = 1'b0;
     reg k_ff = 1'b0, k_open = 1'b0;
-    wire e_soi = enc_valid && e_ff && enc_data == 8'hD8;
-    wire e_eoi = enc_valid && e_ff && enc_data == 8'hD9;
-    wire k_soi = pkt_pop   && k_ff && pkt_data == 8'hD8;
-    wire k_eoi = pkt_pop   && k_ff && pkt_data == 8'hD9;
+    wire e_soi = JPEG && enc_valid && e_ff && enc_data == 8'hD8;
+    wire e_eoi = JPEG ? (enc_valid && e_ff && enc_data == 8'hD9) : frame_tick;
+    wire k_soi = JPEG && pkt_pop && k_ff && pkt_data == 8'hD8;
+    wire k_eoi = JPEG && pkt_pop && k_ff && pkt_data == 8'hD9;
 
     // ---- per-second frame counter -------------------------------------------
     localparam integer SW = $clog2(CLK_HZ);

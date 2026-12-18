@@ -11,6 +11,14 @@ export PATH="$VIVADO_BIN:$PATH"
 
 DIGI="$ROOT/ip/vivado-library/ip"
 MJZ="$ROOT/ip/mjpegZero/rtl"
+# hardh264 (VHDL) + our patched copies (rtl/vendor/hardh264: slice header, top level)
+H264SRC="$ROOT/ip/hardh264/src"
+H264=( "$H264SRC"/h264components.vhd "$H264SRC"/misc.vhd "$H264SRC"/h264intra4x4.vhd
+       "$H264SRC"/h264intra8x8cc.vhd "$H264SRC"/h264coretransform.vhd "$H264SRC"/h264dctransform.vhd
+       "$H264SRC"/h264quantise.vhd "$H264SRC"/h264dequantise.vhd "$H264SRC"/h264invtransform.vhd
+       "$H264SRC"/h264recon.vhd "$H264SRC"/h264buffer.vhd "$H264SRC"/h264cavlc.vhd
+       "$H264SRC"/h264tobytes.vhd
+       "$ROOT"/rtl/vendor/hardh264/h264header_slice.vhd "$ROOT"/rtl/vendor/hardh264/h264_enc_core.vhd )
 MJPEG=( "$MJZ"/bram_sdp.v "$MJZ"/input_buffer.v "$MJZ"/dct_1d.v "$MJZ"/dct_2d.v
         "$MJZ"/quantizer.v "$MJZ"/huffman_encoder.v "$MJZ"/bitstream_packer.v
         "$MJZ"/jfif_writer.v "$MJZ"/axi4_lite_regs.v "$MJZ"/rgb_to_ycbcr.v
@@ -23,10 +31,12 @@ RTL=(
   "$ROOT/rtl/udp_mjpeg_streamer.v" "$ROOT/rtl/rgmii_tx.v" "$ROOT/rtl/telemetry.v" "$ROOT/rtl/die_temp.v"
   "$ROOT/rtl/async_fifo.v" "$ROOT/rtl/sync_fifo.v" "$ROOT/rtl/video_to_axis.v"
   "$ROOT/rtl/jpeg_packetizer.v" "$ROOT/rtl/ddr3_memtest.v" "$ROOT/rtl/fb_writer.v" "$ROOT/rtl/fb_reader.v"
-  "$ROOT/rtl/ddr_port.v" "$ROOT/rtl/framebuf.v" "$ROOT/rtl/enc_diag.v" "$ROOT/rtl/mjpeg_encoder.v" "$ROOT/rtl/rgb_to_yuyv.v"
+  "$ROOT/rtl/ddr_port.v" "$ROOT/rtl/framebuf.v" "$ROOT/rtl/enc_diag.v"
+  "$ROOT/rtl/h264_mbseq.v" "$ROOT/rtl/h264_feed.v" "$ROOT/rtl/h264_out.v" "$ROOT/rtl/h264_merge.v"
+  "$ROOT/rtl/h264_path.v" "$ROOT/rtl/mjpeg_encoder.v" "$ROOT/rtl/rgb_to_yuyv.v"
 )
 
-UNIT_TBS=(tb_bin2bcd tb_ddr3_memtest tb_framebuf tb_cdc_bus_handshake tb_timing_meter tb_tmds_link_diag tb_hdmi_monitor tb_udp_mjpeg tb_enc_diag tb_rgb_to_yuyv tb_hdmi_jpeg)
+UNIT_TBS=(tb_bin2bcd tb_ddr3_memtest tb_framebuf tb_h264 tb_cdc_bus_handshake tb_timing_meter tb_tmds_link_diag tb_hdmi_monitor tb_udp_mjpeg tb_enc_diag tb_rgb_to_yuyv tb_hdmi_jpeg)
 TBS=("$@"); [ ${#TBS[@]} -eq 0 ] && TBS=("${UNIT_TBS[@]}")
 
 fail=0
@@ -68,6 +78,12 @@ for tb in "${TBS[@]}"; do
       "$ROOT/sim/$tb.v" "$VIVADO_BIN/../data/verilog/src/glbl.v" > xvlog.log
     xelab -nolog -debug typical -L unisims_ver -L unisim -L secureip \
       "$tb" glbl -s "${tb}_snap" > xelab.log
+  elif [ "$tb" = tb_h264 ]; then
+    uv run --project "$ROOT" python -I "$ROOT/scripts/h264_check.py" gen . > gen.log
+    xvhdl -nolog "${H264[@]}" > xvhdl.log
+    wide=(); [ "${H264_WIDE:-0}" = 1 ] && wide=(-d WIDE)     # 1280x64 instead of 128x80
+    xvlog -nolog "${wide[@]}" "${RTL[@]}" "$ROOT/sim/$tb.v" "$VIVADO_BIN/../data/verilog/src/glbl.v" > xvlog.log
+    xelab -nolog -debug typical -L unisims_ver "$tb" glbl -s "${tb}_snap" > xelab.log
   else
     cp "$ROOT"/rtl/mem/*.mem .
     xvlog -nolog "${RTL[@]}" "${MJPEG[@]}" "$ROOT/sim/$tb.v" "$VIVADO_BIN/../data/verilog/src/glbl.v" > xvlog.log
@@ -79,6 +95,9 @@ for tb in "${TBS[@]}"; do
   else
     xsim -nolog "${tb}_snap" -R | tee xsim.log | grep -vE '^(INFO|Time resolution|source |# run|# exit)' || true
     grep -q "TEST PASSED" xsim.log || fail=1
+    if [ "$tb" = tb_h264 ]; then               # reassemble, decode with ffmpeg, PSNR
+      uv run --project "$ROOT" python -I "$ROOT/scripts/h264_check.py" check . || fail=1
+    fi
     if [ "$tb" = tb_hdmi_jpeg ]; then          # decode the JPEGs, compare colours
       uv run --project "$ROOT" python -I "$ROOT/scripts/check_jpeg_pcap.py" hdmi_jpeg.pcap --save frames || fail=1
     fi

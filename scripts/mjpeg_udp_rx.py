@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
-"""Receive the FPGA's MJPEG-over-UDP stream and show it.
+"""Receive the FPGA's video stream over UDP (MJPEG or H.264) and show it.
 
-The FPGA sends raw JPEG bytes in UDP datagrams (broadcast, port 5000, no extra
-header). Frames are cut at the JPEG markers SOI (FF D8) ... EOI (FF D9).
+MJPEG: raw JPEG bytes in UDP datagrams (port 5000, no extra header). Frames are
+cut at the JPEG markers SOI (FF D8) ... EOI (FF D9).
+H.264 (default bitstream): each picture is two slices from two encoders, sent
+as chunks with a 7-byte header ("H4", slice, frame number, chunk number) and
+a 1-byte trailer (1 = last chunk of the slice), see rtl/h264_merge.v. The
+chunks of both slices are joined into one Annex-B access unit (SPS, PPS,
+slices) and decoded with PyAV (ffmpeg). Every picture is an IDR picture, so
+any of them can be shown on its own. Both kinds are recognised per packet.
 
   live:     uv run scripts/mjpeg_udp_rx.py                 # window (OpenCV)
             uv run scripts/mjpeg_udp_rx.py --save out_dir  # also write .jpg files
@@ -29,6 +35,8 @@ Stats line:
 import argparse, os, socket, struct, sys, threading, time
 
 SOI, EOI = b"\xff\xd8", b"\xff\xd9"
+H264_MAGIC = b"H4"
+ANNEXB = b"\x00\x00\x00\x01"
 
 
 class Deframer:
@@ -70,6 +78,99 @@ class Deframer:
             self.scan = 0
             self.frames += 1
         return out
+
+
+class H264Deframer:
+    """Joins the H.264 chunks (rtl/h264_merge.v) into access units.
+
+    A picture is complete when both slices have all chunks 0..last. When one
+    completes, older incomplete pictures are given up (counted in `bad`).
+    """
+    KEEP = 4                       # incomplete pictures kept at most
+
+    def __init__(self):
+        self.pending = {}            # frame number -> {slice: {chunk: payload}, "last": {slice: n}}
+        self.frames = self.bad = 0
+
+    def gap(self):
+        """Packets were lost: incomplete pictures simply never complete."""
+
+    @staticmethod
+    def older(a, b):
+        """frame number a comes before b (16-bit, wrapping)"""
+        return 0 < (b - a) & 0xFFFF < 0x8000
+
+    def feed(self, data):
+        if len(data) < 8 or data[:2] != H264_MAGIC or data[2] > 1:
+            self.bad += 1
+            return []
+        sl, (fn, cn), last = data[2], struct.unpack("!HH", data[3:7]), data[-1]
+        p = self.pending.setdefault(fn, {0: {}, 1: {}, "last": {}})
+        p[sl][cn] = data[7:-1]
+        if last:
+            p["last"][sl] = cn
+        if not all(s in p["last"] and len(p[s]) == p["last"][s] + 1 for s in (0, 1)):
+            if len(self.pending) > self.KEEP:            # give up the oldest
+                oldest = max(self.pending, key=lambda f: (fn - f) & 0xFFFF)
+                del self.pending[oldest]
+                self.bad += 1
+            return []
+        au = b"".join(p[s][i] for s in (0, 1) for i in range(p["last"][s] + 1))
+        del self.pending[fn]
+        for f in [f for f in self.pending if self.older(f, fn)]:
+            del self.pending[f]
+            self.bad += 1
+        self.frames += 1
+        return [au]
+
+
+class StreamDeframer:
+    """JPEG or H.264, chosen per packet (H.264 chunks start with "H4")."""
+    def __init__(self):
+        self.jpeg, self.h264 = Deframer(), H264Deframer()
+
+    @property
+    def frames(self):
+        return self.jpeg.frames + self.h264.frames
+
+    @property
+    def bad(self):
+        return self.jpeg.bad + self.h264.bad
+
+    def gap(self):
+        self.jpeg.gap()
+        self.h264.gap()
+
+    def feed(self, data):
+        if data[:2] == H264_MAGIC:
+            return self.h264.feed(data)
+        return self.jpeg.feed(data)
+
+
+def frame_ext(frame):
+    return ".264" if frame.startswith(ANNEXB) else ".jpg"
+
+
+class Decoder:
+    """Pictures from JPEG frames (OpenCV) or H.264 access units (PyAV)."""
+    def __init__(self, cv2, np):
+        self.cv2, self.np, self.av = cv2, np, None
+
+    def decode(self, frame, half=False):
+        """BGR image, or None if it does not decode."""
+        if frame.startswith(ANNEXB):
+            if self.av is None:
+                import av
+                self.av = av
+                self.ctx = av.CodecContext.create("h264", "r")
+                self.ctx.thread_type = "SLICE"         # the two slices in parallel
+            try:
+                pics = self.ctx.decode(self.av.Packet(frame))
+            except self.av.error.FFmpegError:
+                return None
+            return pics[-1].to_ndarray(format="bgr24") if pics else None
+        flag = self.cv2.IMREAD_REDUCED_COLOR_2 if half else self.cv2.IMREAD_COLOR
+        return self.cv2.imdecode(self.np.frombuffer(frame, self.np.uint8), flag)
 
 
 class LiveReceiver(threading.Thread):
@@ -115,7 +216,7 @@ class LiveReceiver(threading.Thread):
         return data, None
 
     def run(self):
-        df = Deframer()
+        df = StreamDeframer()
         dropped = pk = nbytes = last_frames = last_shown = 0
         t0 = time.monotonic()
         while not self.stopping:
@@ -130,7 +231,7 @@ class LiveReceiver(threading.Thread):
             nbytes += len(data)
             for f in df.feed(data):
                 if self.save:
-                    with open(os.path.join(self.save, f"rx_{df.frames:05d}.jpg"), "wb") as out:
+                    with open(os.path.join(self.save, f"rx_{df.frames:05d}{frame_ext(f)}"), "wb") as out:
                         out.write(f)
                 with self.cond:
                     self.latest, self.seq = f, self.seq + 1
@@ -191,13 +292,11 @@ class Window:
         _, _, w, h = self.cv2.getWindowImageRect(self.title)
         return (w, h) if w > 0 and h > 0 else None
 
-    def decode(self, np, jpeg):
-        """Decoded picture, at half size if the window is no larger (saves CPU)."""
-        cv2, size = self.cv2, self.size()
-        dims = jpeg_size(jpeg)
-        half = size and dims and (size[0] * 2 <= dims[0] or size[1] * 2 <= dims[1])
-        return cv2.imdecode(np.frombuffer(jpeg, np.uint8),
-                            cv2.IMREAD_REDUCED_COLOR_2 if half else cv2.IMREAD_COLOR)
+    def decode(self, dec, frame):
+        """Decoded picture; JPEG at half size if the window is no larger (saves CPU)."""
+        size, dims = self.size(), jpeg_size(frame)
+        half = bool(size and dims and (size[0] * 2 <= dims[0] or size[1] * 2 <= dims[1]))
+        return dec.decode(frame, half)
 
     def show(self, img):
         self.img = img
@@ -299,7 +398,7 @@ def main():
         # (Qt reads it when the first window opens) - silences the warnings
         if os.path.isdir("/usr/share/fonts/truetype/dejavu"):
             os.environ["QT_QPA_FONTDIR"] = "/usr/share/fonts/truetype/dejavu"
-    df = Deframer()
+    df = StreamDeframer()
     if args.save:
         os.makedirs(args.save, exist_ok=True)
 
@@ -311,7 +410,7 @@ def main():
         ok = True
         refs = sorted(os.listdir(args.ref)) if args.ref else []
         for i, f in enumerate(frames):
-            img = cv2.imdecode(np.frombuffer(f, np.uint8), cv2.IMREAD_COLOR) if args.ref else None
+            img = Decoder(cv2, np).decode(f) if args.ref else None
             msg = f"frame {i}: {len(f)} bytes"
             if args.ref:
                 ref = open(os.path.join(args.ref, f"frame_{(i // args.repeat) % len(refs)}.jpg"), "rb").read()
@@ -321,7 +420,7 @@ def main():
                 msg += ", identical to reference" if same else ", DIFFERS from reference"
             print(msg)
             if args.save:
-                open(os.path.join(args.save, f"rx_{i:05d}.jpg"), "wb").write(f)
+                open(os.path.join(args.save, f"rx_{i:05d}{frame_ext(f)}"), "wb").write(f)
         sys.exit(0 if ok and frames else 1)
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -336,7 +435,8 @@ def main():
     print(f"listening on UDP port {args.port} (Ctrl+C to stop)")
     rx = LiveReceiver(sock, args.save)
     rx.start()
-    win = Window(cv2, "hdmi2udp MJPEG", args.size) if show else None
+    win = Window(cv2, "hdmi2udp", args.size) if show else None
+    dec = Decoder(cv2, np) if show else None
     seen = 0
     try:
         while rx.is_alive():
@@ -345,7 +445,7 @@ def main():
                 continue
             seen, f = rx.newest(seen, 0.02)
             if f is not None:
-                img = win.decode(np, f)
+                img = win.decode(dec, f)
                 if img is None:
                     rx.undecodable += 1
                 else:

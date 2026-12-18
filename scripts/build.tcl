@@ -76,6 +76,14 @@ foreach f {DVI_Constants SyncAsync SyncAsyncReset SyncBase GlitchFilter ResyncTo
 # patched copies (extra debug ports for the link diagnostics), same entity names
 read_vhdl [list [file join $root rtl vendor TMDS_Decoder.vhd] [file join $root rtl vendor TMDS_Clocking.vhd] \
                 [file join $root rtl vendor dvi2rgb.vhd]]
+# hardh264 H.264 encoder (ip/hardh264, BSD) + our patched slice header / top level
+set h264 [file join $root ip hardh264 src]
+foreach f {misc h264components h264intra4x4 h264intra8x8cc h264coretransform h264dctransform
+           h264quantise h264dequantise h264invtransform h264recon h264buffer h264cavlc h264tobytes} {
+    read_vhdl [file join $h264 $f.vhd]
+}
+read_vhdl [list [file join $root rtl vendor hardh264 h264header_slice.vhd] \
+                [file join $root rtl vendor hardh264 h264_enc_core.vhd]]
 
 # DDR3 controller: Xilinx MIG generated from rtl/ddr3/ddr3_mig.prj into build/ip
 source [file join $root scripts gen_mig.tcl]
