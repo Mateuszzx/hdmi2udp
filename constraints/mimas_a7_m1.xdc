@@ -105,6 +105,20 @@ set_max_delay -datapath_only 8.0 \
     -from [get_cells -hier -filter {NAME =~ *u_cdc_*/ack_reg}] \
     -to   [get_cells -hier -filter {NAME =~ *u_cdc_*/u_ack_sync/sr_reg[0]}]
 
+## DDR3 frame buffer (framebuf): async_fifo instances u_afifo_* between clk125
+## and ui_clk. Gray-coded pointers through two flip-flops; the memories are
+## block RAMs (no timing path from one port's clock to the other's). The
+## MIG's calibration flag reaches clk125 through sync_bit u_sync_cal.
+set_max_delay -datapath_only 8.0 \
+    -from [get_cells -hier -filter {NAME =~ *u_afifo_*/wgray_reg*}] \
+    -to   [get_cells -hier -filter {NAME =~ *u_afifo_*/wgray_r1_reg*}]
+set_max_delay -datapath_only 8.0 \
+    -from [get_cells -hier -filter {NAME =~ *u_afifo_*/rgray_reg*}] \
+    -to   [get_cells -hier -filter {NAME =~ *u_afifo_*/rgray_w1_reg*}]
+set_max_delay -datapath_only 8.0 \
+    -from [get_clocks -of_objects [get_pins -hier -filter {NAME =~ *u_mig/ui_clk}]] \
+    -to   [get_cells -hier -filter {NAME =~ *u_sync_cal/sr_reg[0]}]
+
 ## Clock regions: the HDMI RX (bank 35, X1Y1) needs that region's MMCM for
 ## dvi2rgb; the DDR3 (bank 34, X1Y0) needs that region's MMCM and PLL for the
 ## MIG. clk_gen's MMCM is fed through a BUFG, so it goes to the left half.

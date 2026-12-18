@@ -16,11 +16,12 @@
 module mjpeg_encoder #(
     parameter integer IMG_W   = 1280,
     parameter integer IMG_H   = 720,
-    parameter integer QUALITY = 90
+    parameter integer QUALITY = 90,
+    parameter [0:0]   YUYV_IN = 1'b0      // 1: s_tdata[15:0] is already YUYV {C, Y}
 ) (
     input  wire        clk,
     input  wire        rst,
-    input  wire [23:0] s_tdata,      // {R, G, B}
+    input  wire [23:0] s_tdata,      // {R, G, B}, or {8'd0, C, Y} with YUYV_IN
     input  wire        s_tvalid,
     output wire        s_tready,
     input  wire        s_tlast,
@@ -55,13 +56,21 @@ module mjpeg_encoder #(
 
     wire [15:0] y_tdata;
     wire        y_tvalid, y_tready, y_tlast, y_tuser;
-    rgb_to_yuyv u_csc (
-        .clk(clk), .rst(rst),
-        .s_tdata(s_tdata), .s_tvalid(s_tvalid), .s_tready(s_tready),
-        .s_tlast(s_tlast), .s_tuser(s_tuser),
-        .m_tdata(y_tdata), .m_tvalid(y_tvalid), .m_tready(y_tready),
-        .m_tlast(y_tlast), .m_tuser(y_tuser)
-    );
+    generate if (YUYV_IN) begin : g_yuyv
+        assign y_tdata  = s_tdata[15:0];
+        assign y_tvalid = s_tvalid;
+        assign s_tready = y_tready;
+        assign y_tlast  = s_tlast;
+        assign y_tuser  = s_tuser;
+    end else begin : g_csc
+        rgb_to_yuyv u_csc (
+            .clk(clk), .rst(rst),
+            .s_tdata(s_tdata), .s_tvalid(s_tvalid), .s_tready(s_tready),
+            .s_tlast(s_tlast), .s_tuser(s_tuser),
+            .m_tdata(y_tdata), .m_tvalid(y_tvalid), .m_tready(y_tready),
+            .m_tlast(y_tlast), .m_tuser(y_tuser)
+        );
+    end endgenerate
 
     mjpegzero_enc_top #(
         .LITE_MODE   (1),

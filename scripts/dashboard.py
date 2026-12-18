@@ -171,6 +171,9 @@ def show_status(b):
         if t["ddr_calibrated"] is not None:
             if not t["ddr_calibrated"]:
                 line.append(status(False, "", "DDR3 not calibrated"))
+            elif t["ddr_phase"] == "framebuffer":
+                line.append(status(t["fb_words_lost"] == 0, "DDR3 frame buffer OK",
+                                   "DDR3 frame buffer lost data"))
             else:
                 line.append(status(t["ddr_errors"] == 0, "DDR3 test OK", "DDR3 read-back errors"))
         st.markdown("&emsp;".join(line))
@@ -268,7 +271,14 @@ def show_details(b):
         "Highest packet buffer fill": f"{t['peak_buffer_kb']} of 32 KB",
         "DIP switches 1–8": " ".join(on[s] for s in t["dip"]),
     }
-    if t["ddr_calibrated"] is not None:
+    if t["ddr_phase"] == "framebuffer":
+        rows |= {
+            "DDR3 calibrated": "yes" if t["ddr_calibrated"] else "no",
+            "DDR3 frame buffer: frames written / read (wrap at 65536)":
+                f"{t['fb_frames_written']} / {t['fb_frames_read']}",
+            "DDR3 frame buffer: words lost, since reset": t["fb_words_lost"],
+        }
+    elif t["ddr_calibrated"] is not None:
         rows |= {
             "DDR3 calibrated": "yes" if t["ddr_calibrated"] else "no",
             "DDR3 test: passes / phase": f"{t['ddr_passes']} / {t['ddr_phase']}",

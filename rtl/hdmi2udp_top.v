@@ -4,6 +4,7 @@
 // Board: Numato Mimas A7 (xc7a50tfgg484-1), V2.0/V3.x (RTL8211E) revision.
 //
 //   HDMI IN -> dvi2rgb -> [DIP 5: colour bars] -> video_to_axis -> rgb_to_yuyv
+//           -> [DDR_MODE 2: framebuf, 4:2:0 frames in DDR3]
 //           -> mjpegZero -> jpeg_packetizer -> udp_mjpeg_streamer
 //           -> rgmii_tx -> RTL8211E (1000 Mb/s)
 // (HDMI OUT is not used: it was only a bring-up aid. Leaving rgb2dvi out frees
@@ -94,10 +95,12 @@ module hdmi2udp_top #(
     parameter integer EXP_V_ACTIVE   = 720,
     parameter integer EXP_H_TOTAL    = 1650,
     parameter integer EXP_V_TOTAL    = 750,
-    // DDR3 (MIG + endless memory test, results in the telemetry). 0 = leave
-    // the controller out (tb_top: no DDR3 model).
+    // DDR3 (MIG). USE_DDR3 = 0 leaves the controller out (tb_top: no DDR3
+    // model). DDR_MODE: 0 = calibrate only, 1 = endless memory test,
+    // 2 = frame buffer in the live path (video -> DDR3 -> encoder).
+    // Results / counters go into the telemetry.
     parameter [0:0]   USE_DDR3       = 1'b1,
-    parameter [0:0]   DDR_TEST       = 1'b1       // 0: MIG calibrates, memory test stays idle
+    parameter integer DDR_MODE       = 2
 ) (
     input  wire       clk100,
     input  wire       btn_rst,
@@ -324,12 +327,17 @@ module hdmi2udp_top #(
         .m_tlast(v_tlast), .m_tuser(v_tuser)
     );
 
+    // encoder input: the video directly, or (frame buffer) YUYV from DDR3,
+    // driven in the DDR3 section below
+    localparam [0:0] FB = USE_DDR3 && DDR_MODE == 2;
+    wire [23:0] e_tdata;
+    wire        e_tvalid, e_tready, e_tlast, e_tuser;
     wire [7:0]  j_tdata;
     wire        j_tvalid, j_tlast;
-    mjpeg_encoder #(.IMG_W(ENC_W), .IMG_H(ENC_H), .QUALITY(ENC_QUALITY)) u_enc (
+    mjpeg_encoder #(.IMG_W(ENC_W), .IMG_H(ENC_H), .QUALITY(ENC_QUALITY), .YUYV_IN(FB)) u_enc (
         .clk(clk125), .rst(rst_125),
-        .s_tdata(v_tdata), .s_tvalid(v_tvalid), .s_tready(v_tready),
-        .s_tlast(v_tlast), .s_tuser(v_tuser),
+        .s_tdata(e_tdata), .s_tvalid(e_tvalid), .s_tready(e_tready),
+        .s_tlast(e_tlast), .s_tuser(e_tuser),
         .m_tdata(j_tdata), .m_tvalid(j_tvalid), .m_tlast(j_tlast),
         .enabled()
     );
@@ -406,7 +414,10 @@ module hdmi2udp_top #(
     // DDR3-800, 4:1 -> ui_clk 100 MHz, 128-bit native port. sys_clk_i and the
     // IDELAYCTRL reference both come from clk200. XADC is ours (die_temp), so
     // the MIG gets the temperature through device_temp_i.
-    wire [82:0] ddr_status;     // {calibrated, phase, passes, errors, pass_cyc}, clk125
+    // ddr_status (clk125) = {calibrated, phase, passes, errors, pass_cyc};
+    // frame buffer: phase = 3, passes = frames written, errors = words lost,
+    // pass_cyc = frames read.
+    wire [82:0] ddr_status;
     generate if (USE_DDR3) begin : g_ddr3
         wire         ui_clk, ui_rst, calib_done;
         wire [27:0]  app_addr;
@@ -437,26 +448,60 @@ module hdmi2udp_top #(
             .ui_clk(ui_clk), .ui_clk_sync_rst(ui_rst), .init_calib_complete(calib_done),
             .device_temp_i(temp_ui), .device_temp()
         );
-        wire [15:0] passes;
-        wire [31:0] errors, pass_cyc;
-        wire [1:0]  phase;
-        ddr3_memtest u_memtest (
-            .clk(ui_clk), .rst(ui_rst), .calib_done(calib_done & DDR_TEST),
-            .app_addr(app_addr), .app_cmd(app_cmd), .app_en(app_en),
-            .app_wdf_data(app_wdf_data), .app_wdf_wren(app_wdf_wren), .app_wdf_end(app_wdf_end),
-            .app_wdf_mask(app_wdf_mask), .app_rdy(app_rdy), .app_wdf_rdy(app_wdf_rdy),
-            .app_rd_data(app_rd_data), .app_rd_data_valid(app_rd_data_valid),
-            .passes(passes), .errors(errors), .pass_cyc(pass_cyc), .phase(phase)
-        );
-        reg calib_ui = 1'b0;
-        always @(posedge ui_clk) calib_ui <= calib_done;
-        cdc_bus_handshake #(.W(83)) u_cdc_ddr (
-            .src_clk(ui_clk), .src_rst(ui_rst),
-            .src_data({calib_ui, phase, passes, errors, pass_cyc}),
-            .dst_clk(clk125), .dst_rst(rst_125), .dst_data(ddr_status), .dst_valid()
-        );
+        if (DDR_MODE == 2) begin : g_fb
+            wire [15:0] yuyv;
+            wire        yuyv_valid, yuyv_last, yuyv_user;
+            rgb_to_yuyv u_fb_csc (
+                .clk(clk125), .rst(rst_125),
+                .s_tdata(v_tdata), .s_tvalid(v_tvalid), .s_tready(v_tready),
+                .s_tlast(v_tlast), .s_tuser(v_tuser),
+                .m_tdata(yuyv), .m_tvalid(yuyv_valid), .m_tready(1'b1),
+                .m_tlast(yuyv_last), .m_tuser(yuyv_user)
+            );
+            wire [15:0] fb_frames_w, fb_frames_r;
+            wire [31:0] fb_dropped;
+            framebuf #(.IMG_W(ENC_W), .IMG_H(ENC_H)) u_fb (
+                .clk(clk125), .rst(rst_125),
+                .s_tdata(yuyv), .s_tvalid(yuyv_valid), .s_tuser(yuyv_user), .s_tlast(yuyv_last),
+                .m_tdata(e_tdata[15:0]), .m_tvalid(e_tvalid), .m_tready(e_tready),
+                .m_tlast(e_tlast), .m_tuser(e_tuser),
+                .frames_w(fb_frames_w), .frames_r(fb_frames_r), .dropped(fb_dropped),
+                .ui_clk(ui_clk), .ui_rst(ui_rst), .calib_done(calib_done),
+                .app_addr(app_addr), .app_cmd(app_cmd), .app_en(app_en),
+                .app_wdf_data(app_wdf_data), .app_wdf_wren(app_wdf_wren), .app_wdf_end(app_wdf_end),
+                .app_wdf_mask(app_wdf_mask), .app_rdy(app_rdy), .app_wdf_rdy(app_wdf_rdy),
+                .app_rd_data(app_rd_data), .app_rd_data_valid(app_rd_data_valid)
+            );
+            assign e_tdata[23:16] = 8'd0;
+            wire calib125;
+            sync_bit u_sync_cal (.clk(clk125), .d(calib_done), .q(calib125));
+            assign ddr_status = {calib125, 2'd3, fb_frames_w, fb_dropped, 16'd0, fb_frames_r};
+        end else begin : g_memtest
+            assign e_tdata = v_tdata;  assign e_tvalid = v_tvalid;  assign v_tready = e_tready;
+            assign e_tlast = v_tlast;  assign e_tuser  = v_tuser;
+            wire [15:0] passes;
+            wire [31:0] errors, pass_cyc;
+            wire [1:0]  phase;
+            ddr3_memtest u_memtest (
+                .clk(ui_clk), .rst(ui_rst), .calib_done(calib_done && DDR_MODE == 1),
+                .app_addr(app_addr), .app_cmd(app_cmd), .app_en(app_en),
+                .app_wdf_data(app_wdf_data), .app_wdf_wren(app_wdf_wren), .app_wdf_end(app_wdf_end),
+                .app_wdf_mask(app_wdf_mask), .app_rdy(app_rdy), .app_wdf_rdy(app_wdf_rdy),
+                .app_rd_data(app_rd_data), .app_rd_data_valid(app_rd_data_valid),
+                .passes(passes), .errors(errors), .pass_cyc(pass_cyc), .phase(phase)
+            );
+            reg calib_ui = 1'b0;
+            always @(posedge ui_clk) calib_ui <= calib_done;
+            cdc_bus_handshake #(.W(83)) u_cdc_ddr (
+                .src_clk(ui_clk), .src_rst(ui_rst),
+                .src_data({calib_ui, phase, passes, errors, pass_cyc}),
+                .dst_clk(clk125), .dst_rst(rst_125), .dst_data(ddr_status), .dst_valid()
+            );
+        end
     end else begin : g_no_ddr3
         assign ddr_status = 83'd0;
+        assign e_tdata = v_tdata;  assign e_tvalid = v_tvalid;  assign v_tready = e_tready;
+        assign e_tlast = v_tlast;  assign e_tuser  = v_tuser;
     end endgenerate
     telemetry #(.PERIOD_CYC(TLM_PERIOD_CYC)) u_telemetry (
         .clk(clk125), .rst(rst_125), .mon(mon_tlm),

@@ -35,13 +35,19 @@ def parse(data):
      line_err, l0, l1, l2, s0, s1, s2, e0, e1, e2, _,
      lock_losses, _, broken_enc, broken_eth, frames_sent) = RECORD.unpack(data[:RECORD.size])
     ddr = dict(ddr_calibrated=None, ddr_phase=None, ddr_passes=None, ddr_errors=None,
-               ddr_pass_s=None, ddr_mb_s=None)
+               ddr_pass_s=None, ddr_mb_s=None,
+               fb_frames_written=None, fb_frames_read=None, fb_words_lost=None)
     if data[4] >= 2:
         dflags, _, passes, errors, pass_cyc, _ = DDR3.unpack(data[RECORD.size:])
-        pass_s = pass_cyc / 100e6 if pass_cyc else None
-        ddr = dict(ddr_calibrated=bool(dflags & 1), ddr_phase=("wait", "write", "read", "?")[dflags >> 1 & 3],
-                   ddr_passes=passes, ddr_errors=errors, ddr_pass_s=pass_s,
-                   ddr_mb_s=round(DDR3_BYTES / pass_s / 1e6) if pass_s else None)
+        ddr["ddr_calibrated"] = bool(dflags & 1)
+        ddr["ddr_phase"] = ("wait", "write", "read", "framebuffer")[dflags >> 1 & 3]
+        if ddr["ddr_phase"] == "framebuffer":
+            # frame buffer mode: same fields, other meaning (counters wrap at 2^16)
+            ddr.update(fb_frames_written=passes, fb_words_lost=errors, fb_frames_read=pass_cyc & 0xFFFF)
+        else:
+            pass_s = pass_cyc / 100e6 if pass_cyc else None
+            ddr.update(ddr_passes=passes, ddr_errors=errors, ddr_pass_s=pass_s,
+                       ddr_mb_s=round(DDR3_BYTES / pass_s / 1e6) if pass_s else None)
     return dict(**ddr,
         locked=bool(flags & 1), present=bool(flags & 2), vsync_seen=bool(flags & 4),
         timing_ok=bool(flags & 8), hs_pol=flags >> 4 & 1, vs_pol=flags >> 5 & 1,
@@ -83,6 +89,9 @@ def ddr_summary(t):
         return ""
     if not t["ddr_calibrated"]:
         return "  DDR3: calibrating"
+    if t["ddr_phase"] == "framebuffer":
+        return (f"  DDR3 frame buffer: {t['fb_frames_written']} frames written, "
+                f"{t['fb_frames_read']} read, {t['fb_words_lost']} words lost")
     rate = f", {t['ddr_mb_s']} MB/s" if t["ddr_mb_s"] else ""
     return f"  DDR3: {t['ddr_passes']} passes, {t['ddr_errors']} errors{rate}"
 
