@@ -65,6 +65,10 @@ source [file join $root scripts eth_config.tcl]
 set_property generic [join [concat [list "EDID_FILE=\"$edid\"" "ETH_MEM_FILE=\"$mem\"" \
     "ETH_IDX_FILE=\"$idx\""] [hdmi2udp_eth_generics $root]] " "] [get_filesets sources_1]
 
+# DDR3 controller (Xilinx MIG from rtl/ddr3/ddr3_mig.prj, generated into build/ip)
+source [file join $root scripts gen_mig.tcl]
+hdmi2udp_mig $root
+
 # ---- constraints ----
 add_if_missing constrs_1 [list [file join $root constraints mimas_a7_m1.xdc] \
                                [file join $digi dvi2rgb src dvi2rgb.xdc]]

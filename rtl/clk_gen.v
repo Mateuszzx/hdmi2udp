@@ -10,9 +10,8 @@
 // clock region X1Y1, which has only ONE MMCM and ONE PLL. dvi2rgb needs that
 // MMCM (BUFIO/BUFR must share the region with the TMDS IOs). So this MMCM is
 // fed through a BUFG and may live in any other region - without it the placer
-// fails with [Place 30-575]. Vivado currently puts it in X1Y0; that is the
-// DDR3 bank-34 region, whose MMCM and PLL a MIG would need, so a MIG design
-// must LOC this MMCM elsewhere (e.g. X0Y0/X0Y1).
+// fails with [Place 30-575]. The DDR3 (bank 34, region X1Y0) needs that
+// region's MMCM and PLL for the MIG, so the XDC LOCs this MMCM to X0Y1.
 // -----------------------------------------------------------------------------
 `default_nettype none
 module clk_gen (

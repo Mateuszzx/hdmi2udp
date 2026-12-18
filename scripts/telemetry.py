@@ -16,8 +16,10 @@ import struct
 
 from mjpeg_udp_rx import env_int
 
-MAGIC, VERSION = b"H2UT", 1
-RECORD = struct.Struct("!4s4B2I4B2H6H4H3H3BB2H3H")     # 64 bytes
+MAGIC = b"H2UT"
+RECORD = struct.Struct("!4s4B2I4B2H6H4H3H3BB2H3H")     # version 1: 64 bytes
+DDR3 = struct.Struct("!2BH3I")                          # version 2 adds 16 bytes
+DDR3_BYTES = 2 * 256 * 2**20                            # one test pass: write + read 256 MB
 
 
 def default_port():
@@ -26,13 +28,21 @@ def default_port():
 
 def parse(data):
     """dict for a telemetry datagram, or None if it is not one."""
-    if len(data) != RECORD.size or data[:4] != MAGIC or data[4] != VERSION:
+    if data[:4] != MAGIC or (data[4], len(data)) not in ((1, RECORD.size), (2, RECORD.size + DDR3.size)):
         return None
     (_, _, flags, dip, align, uptime, number, fps_in, fps_jpeg, peak_kb, _,
      temp, pclk, h_active, h_total, h_sync, v_active, v_total, v_sync,
      line_err, l0, l1, l2, s0, s1, s2, e0, e1, e2, _,
-     lock_losses, _, broken_enc, broken_eth, frames_sent) = RECORD.unpack(data)
-    return dict(
+     lock_losses, _, broken_enc, broken_eth, frames_sent) = RECORD.unpack(data[:RECORD.size])
+    ddr = dict(ddr_calibrated=None, ddr_phase=None, ddr_passes=None, ddr_errors=None,
+               ddr_pass_s=None, ddr_mb_s=None)
+    if data[4] >= 2:
+        dflags, _, passes, errors, pass_cyc, _ = DDR3.unpack(data[RECORD.size:])
+        pass_s = pass_cyc / 100e6 if pass_cyc else None
+        ddr = dict(ddr_calibrated=bool(dflags & 1), ddr_phase=("wait", "write", "read", "?")[dflags >> 1 & 3],
+                   ddr_passes=passes, ddr_errors=errors, ddr_pass_s=pass_s,
+                   ddr_mb_s=round(DDR3_BYTES / pass_s / 1e6) if pass_s else None)
+    return dict(**ddr,
         locked=bool(flags & 1), present=bool(flags & 2), vsync_seen=bool(flags & 4),
         timing_ok=bool(flags & 8), hs_pol=flags >> 4 & 1, vs_pol=flags >> 5 & 1,
         video_fifo_overflow=bool(flags & 0x40), packet_buffer_overflow=bool(flags & 0x80),
@@ -65,7 +75,16 @@ def summary(t):
     up = t["uptime_s"]
     return (f"up {up // 3600}:{up // 60 % 60:02}:{up % 60:02}  {temp} C  in: {video}  out: {source_name(t)}, "
             f"JPEG {t['fps_jpeg']} fps, broken {t['broken_encoder']}/{t['broken_ethernet']} (encoder/sent), "
-            f"buffer peak {t['peak_buffer_kb']}/32 KB{'  OVERFLOW' if overflow else ''}")
+            f"buffer peak {t['peak_buffer_kb']}/32 KB{'  OVERFLOW' if overflow else ''}{ddr_summary(t)}")
+
+
+def ddr_summary(t):
+    if t["ddr_calibrated"] is None:
+        return ""
+    if not t["ddr_calibrated"]:
+        return "  DDR3: calibrating"
+    rate = f", {t['ddr_mb_s']} MB/s" if t["ddr_mb_s"] else ""
+    return f"  DDR3: {t['ddr_passes']} passes, {t['ddr_errors']} errors{rate}"
 
 
 def open_socket(port):

@@ -67,7 +67,8 @@ module tb_top;
         .EXP_H_ACTIVE(HA), .EXP_V_ACTIVE(VA),
         .EXP_H_TOTAL(HA+HFP+HS+HBP), .EXP_V_TOTAL(VA+VFP+VS+VBP),
         .ENC_W(HA), .ENC_H(VA), .ETH_RST_CYC(100), .ETH_WAIT_CYC(100),
-        .TLM_PERIOD_CYC(12_500)                          // 0.1 ms
+        .TLM_PERIOD_CYC(12_500),                         // 0.1 ms
+        .USE_DDR3(1'b0)                                  // no DDR3 model
     ) u_top (
         .clk100(clk100), .btn_rst(btn), .dip_sw(dip),
         .led(led), .seg(seg), .seg_en(seg_en),
@@ -187,10 +188,10 @@ module tb_top;
                  u_top.u_streamer.frames_sent, u_top.u_enc.enabled, u_top.v_ovf, u_top.p_ovf);
         expect_true(u_top.u_streamer.frames_sent >= 1 && !u_top.v_ovf && !u_top.p_ovf,
                     "live JPEG frames sent, no overflow");
-        // telemetry record, byte n = tlm_rec[511-8n -: 8] (rtl/telemetry.v)
+        // telemetry record, byte n < 64 = tlm_rec[511-8n -: 8] (rtl/telemetry.v)
         wait (u_top.temp_code != 0);
         repeat (3) @(posedge u_top.tlm_ack);
-        tlm_rec = u_top.tlm_data;
+        tlm_rec = u_top.tlm_data[639:128];             // bytes 0-63 (64-79: DDR3, off here)
         $display("   telemetry #%0d: flags %b, %0dx%0d, pclk %0d, temp code %0d",
                  tlm_rec[415:384], tlm_rec[471:464], tlm_rec[319:304], tlm_rec[271:256],
                  tlm_rec[335:320], tlm_rec[351:336]);

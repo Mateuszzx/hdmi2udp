@@ -22,10 +22,10 @@ RTL=(
   "$ROOT/rtl/tmds_link_diag.v" "$ROOT/rtl/hdmi_monitor.v"
   "$ROOT/rtl/udp_mjpeg_streamer.v" "$ROOT/rtl/rgmii_tx.v" "$ROOT/rtl/telemetry.v" "$ROOT/rtl/die_temp.v"
   "$ROOT/rtl/async_fifo.v" "$ROOT/rtl/sync_fifo.v" "$ROOT/rtl/video_to_axis.v"
-  "$ROOT/rtl/jpeg_packetizer.v" "$ROOT/rtl/enc_diag.v" "$ROOT/rtl/mjpeg_encoder.v" "$ROOT/rtl/rgb_to_yuyv.v"
+  "$ROOT/rtl/jpeg_packetizer.v" "$ROOT/rtl/ddr3_memtest.v" "$ROOT/rtl/enc_diag.v" "$ROOT/rtl/mjpeg_encoder.v" "$ROOT/rtl/rgb_to_yuyv.v"
 )
 
-UNIT_TBS=(tb_bin2bcd tb_cdc_bus_handshake tb_timing_meter tb_tmds_link_diag tb_hdmi_monitor tb_udp_mjpeg tb_enc_diag tb_rgb_to_yuyv tb_hdmi_jpeg)
+UNIT_TBS=(tb_bin2bcd tb_ddr3_memtest tb_cdc_bus_handshake tb_timing_meter tb_tmds_link_diag tb_hdmi_monitor tb_udp_mjpeg tb_enc_diag tb_rgb_to_yuyv tb_hdmi_jpeg)
 TBS=("$@"); [ ${#TBS[@]} -eq 0 ] && TBS=("${UNIT_TBS[@]}")
 
 fail=0

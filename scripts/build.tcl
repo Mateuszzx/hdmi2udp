@@ -77,6 +77,10 @@ foreach f {DVI_Constants SyncAsync SyncAsyncReset SyncBase GlitchFilter ResyncTo
 read_vhdl [list [file join $root rtl vendor TMDS_Decoder.vhd] [file join $root rtl vendor TMDS_Clocking.vhd] \
                 [file join $root rtl vendor dvi2rgb.vhd]]
 
+# DDR3 controller: Xilinx MIG generated from rtl/ddr3/ddr3_mig.prj into build/ip
+source [file join $root scripts gen_mig.tcl]
+hdmi2udp_mig $root synth
+
 read_xdc [file join $root constraints mimas_a7_m1.xdc]
 read_xdc -ref dvi2rgb [file join $digi dvi2rgb src dvi2rgb.xdc]
 
@@ -87,6 +91,11 @@ set idx [file join $root rtl mem test_mjpeg_idx.mem]
 source [file join $root scripts eth_config.tcl]
 set eth_generics {}
 foreach g [hdmi2udp_eth_generics $root] { lappend eth_generics -generic $g }
+# extra top-level generics for experiments, e.g. HDMI2UDP_GENERICS="USE_DDR3=1'b0"
+if {[info exists ::env(HDMI2UDP_GENERICS)]} {
+    foreach g $::env(HDMI2UDP_GENERICS) { lappend eth_generics -generic $g }
+    puts "hdmi2udp: extra generics $::env(HDMI2UDP_GENERICS)"
+}
 
 synth_design -top hdmi2udp_top -generic "EDID_FILE=\"$edid\"" \
     -generic "ETH_MEM_FILE=\"$mem\"" -generic "ETH_IDX_FILE=\"$idx\"" {*}$eth_generics

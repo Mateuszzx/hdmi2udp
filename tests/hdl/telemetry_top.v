@@ -10,6 +10,7 @@ module telemetry_top #(
     input  wire [49:0]  enc_diag,
     input  wire [7:0]   dip,
     input  wire [11:0]  temp_code,
+    input  wire [82:0]  ddr,
     input  wire         pk_valid, pk_last,
     input  wire [10:0]  pk_len,
     output wire         pk_pop, pb_pop,
@@ -18,11 +19,11 @@ module telemetry_top #(
     output wire         tx_en,
     output wire [15:0]  frames_sent
 );
-    wire req, ack; wire [511:0] data;
+    wire req, ack; wire [639:0] data;
     telemetry #(.CLK_HZ(10_000), .PERIOD_CYC(PERIOD_CYC)) u_tlm (
         .clk(clk), .rst(rst), .mon(mon), .enc_diag(enc_diag), .dip(dip),
-        .temp_code(temp_code), .frames_sent(frames_sent), .req(req), .data(data), .ack(ack));
-    udp_mjpeg_streamer #(.MEM_FILE(MEM_FILE), .IDX_FILE(IDX_FILE), .FRAME_PERIOD_CYC(30000)) u_tx (
+        .temp_code(temp_code), .frames_sent(frames_sent), .ddr(ddr), .req(req), .data(data), .ack(ack));
+    udp_mjpeg_streamer #(.MEM_FILE(MEM_FILE), .IDX_FILE(IDX_FILE), .FRAME_PERIOD_CYC(30000), .TLM_BYTES(80)) u_tx (
         .clk(clk), .rst(rst), .enable(enable), .alt_rate(1'b0), .live(live),
         .pk_valid(pk_valid), .pk_len(pk_len), .pk_last(pk_last), .pk_pop(pk_pop),
         .pb_data(pb_data), .pb_pop(pb_pop), .tlm_req(req), .tlm_data(data), .tlm_ack(ack),

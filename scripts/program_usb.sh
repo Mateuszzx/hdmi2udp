@@ -21,14 +21,37 @@ PROXY="$ROOT/ip/bscan_spi/bscan_spi_xc7a50t.bit"
 die() { echo "ERROR: $*" >&2; exit 1; }
 ocd() { openocd -f board/numato_mimas_a7.cfg ${JTAG_KHZ:+-c "adapter speed $JTAG_KHZ"} -c "$1"; }
 
-# FPGA status register: bit 14 = DONE, bit 0 = bitstream CRC error
-check_done() {
-    local out st
-    out="$(ocd "init; echo [capture {virtex2 read_stat 0}]; shutdown" 2>&1)" || { echo "$out" >&2; die "cannot read the FPGA status"; }
-    st="$(grep -oiE 'status register: 0x[0-9a-f]+' <<<"$out" | grep -oiE '0x[0-9a-f]+$' || true)"
-    [ -n "$st" ] || { echo "$out" >&2; die "no FPGA status in the OpenOCD output"; }
-    (( (st >> 14) & 1 )) && (( !(st & 1) )) || die "FPGA did not start (status $st)"
-    echo "== FPGA running (DONE, status $st)"
+# FPGA status register: bit 14 = DONE, bit 0 = bitstream CRC error. Right after
+# a load the register can read as 0xffffffff for a moment (seen with the DDR3
+# design), so retry for a few seconds before giving up.
+fpga_started() {
+    local out st try
+    for try in 1 2 3 4 5; do
+        out="$(ocd "init; echo [capture {virtex2 read_stat 0}]; shutdown" 2>&1)" || { echo "$out" >&2; die "cannot read the FPGA status"; }
+        st="$(grep -oiE 'status register: 0x[0-9a-f]+' <<<"$out" | grep -oiE '0x[0-9a-f]+$' || true)"
+        [ -n "$st" ] || { echo "$out" >&2; die "no FPGA status in the OpenOCD output"; }
+        if (( st != 0xffffffff )) && (( (st >> 14) & 1 )) && (( !(st & 1) )); then
+            echo "== FPGA running (DONE, status $st)"
+            return 0
+        fi
+        sleep 1
+    done
+    LAST_STATUS="$st"
+    return 1
+}
+check_done() { fpga_started || die "FPGA did not start (status $LAST_STATUS)"; }
+
+# A JTAG load into an FPGA that is already running a design sometimes fails
+# (status 0x4000190c: cleared, DONE low, no CRC error); a second load works.
+sram_load() {
+    local attempt
+    for attempt in 1 2 3; do
+        ocd "init; pld load 0 $TMP/design.bit; shutdown"
+        fpga_started && return 0
+        echo "== load attempt $attempt did not start the FPGA (status $LAST_STATUS), retrying" >&2
+        sleep 1
+    done
+    die "FPGA did not start after 3 loads (status $LAST_STATUS)"
 }
 
 case "$MODE" in detect|sram|flash|probe) ;; *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
@@ -49,7 +72,7 @@ fi
 
 case "$MODE" in
     detect) ocd "init; scan_chain; shutdown" ;;
-    sram)   ocd "init; pld load 0 $TMP/design.bit; shutdown"; check_done ;;
+    sram)   sram_load ;;
     probe)  ocd "init; jtagspi_init 0 $TMP/proxy.bit; flash info 0; shutdown" ;;
     flash)  ocd "init; jtagspi_init 0 $TMP/proxy.bit; jtagspi_program $TMP/design.bin 0; xc7_program xc7.tap; shutdown"
             sleep 2; check_done ;;

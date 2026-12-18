@@ -16,6 +16,8 @@
 # ip/mjpegZero       JPEG encoder (Apache-2.0 + Commons Clause:
 #                    NON-COMMERCIAL use only without the author's permission)
 # ip/bscan_spi       JTAG-to-SPI proxy bitstream (quartiq), for flashing over USB
+# ip/hardh264        H.264 intra encoder in VHDL (Zexia/Andy Henson, BSD), for
+#                    scripts/h264_eval.py and scripts/h264_synth.tcl
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -26,6 +28,8 @@ MJPEGZERO_URL=https://github.com/lcapossio/mjpegZero
 MJPEGZERO_REV=ca146c052b81e5e3dc80eb7c34b5f76736cfb1c3
 BSCAN_URL=https://raw.githubusercontent.com/quartiq/bscan_spi_bitstreams
 BSCAN_REV=07cc90782873463922e0a0ed1432ce3ed593ec41
+HARDH264_URL=https://github.com/bcattle/hardh264
+HARDH264_REV=ce5e6c4791bb82546fd8cd5d09af6fbc1523a5ed
 BSCAN_SHA256=7a076d9c33c5241ce5189999fd823053bbbd90d914840075dff04bba30c001a6
 
 mkdir -p ip
@@ -54,6 +58,14 @@ if [ ! -f ip/bscan_spi/bscan_spi_xc7a50t.bit ]; then
     mv ip/bscan_spi/proxy.tmp ip/bscan_spi/bscan_spi_xc7a50t.bit
 else
     echo "== ip/bscan_spi present"
+fi
+
+if [ ! -d ip/hardh264 ]; then
+    echo "== fetching hardh264"
+    git clone -q "$HARDH264_URL" ip/hardh264
+    git -C ip/hardh264 checkout -q "$HARDH264_REV"
+else
+    echo "== ip/hardh264 present ($(git -C ip/hardh264 rev-parse --short HEAD))"
 fi
 
 echo "== Python environment (uv sync)"

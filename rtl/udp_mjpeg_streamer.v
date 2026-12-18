@@ -9,7 +9,7 @@
 //            one datagram; its bytes are popped from the packetizer's FIFO.
 //            Sent as soon as they are ready (the encoder sets the frame rate).
 //
-// Telemetry (telemetry.v): when tlm_req is high, the 64-byte record on tlm_data
+// Telemetry (telemetry.v): when tlm_req is high, the TLM_BYTES record on tlm_data
 // goes out as one datagram to TLM_PORT, ahead of the next video packet (under
 // 1 us of line time; in ROM mode it waits for the end of the JPEG frame).
 //
@@ -45,7 +45,8 @@ module udp_mjpeg_streamer #(
     parameter [31:0]  DST_IP           = {8'd255, 8'd255, 8'd255, 8'd255},
     parameter [15:0]  SRC_PORT         = 16'd5000,
     parameter [15:0]  DST_PORT         = 16'd5000,
-    parameter [15:0]  TLM_PORT         = 16'd5010
+    parameter [15:0]  TLM_PORT         = 16'd5010,
+    parameter integer TLM_BYTES        = 64           // telemetry record size
 ) (
     input  wire       clk,
     input  wire       rst,
@@ -59,7 +60,7 @@ module udp_mjpeg_streamer #(
     input  wire [7:0]  pb_data,
     output reg         pb_pop,
     input  wire         tlm_req,    // telemetry record ready (held until tlm_ack)
-    input  wire [511:0] tlm_data,   // [511:504] = first byte on the wire
+    input  wire [8*TLM_BYTES-1:0] tlm_data,   // top byte = first byte on the wire
     output reg          tlm_ack,
     output reg  [7:0] txd    = 8'd0,
     output reg        tx_en  = 1'b0,
@@ -109,7 +110,7 @@ module udp_mjpeg_streamer #(
     reg        live_r = 1'b0, live_last = 1'b0;   // packet source, last of frame
     reg [5:0]  ifg = 6'd0;
     reg         tlm_r  = 1'b0;                    // this packet is telemetry
-    reg [511:0] tlm_sh = 512'd0;
+    reg [8*TLM_BYTES-1:0] tlm_sh = {8*TLM_BYTES{1'b0}};
 
     localparam [31:0] CKS_CONST = 32'h4500 + 32'h4000 + 32'h4011 +
                                   SRC_IP[31:16] + SRC_IP[15:0] +
@@ -139,7 +140,7 @@ module udp_mjpeg_streamer #(
                 live_r  <= 1'b0;
                 tlm_sh  <= tlm_data;
                 tlm_ack <= 1'b1;
-                plen    <= 11'd64;
+                plen    <= TLM_BYTES[10:0];
                 state   <= S_SUM;
             end else if (live && enable) begin
                 tlm_r     <= 1'b0;
@@ -259,7 +260,7 @@ module udp_mjpeg_streamer #(
             end
             else if (p < fcs_pos) begin
                 if (tlm_r)
-                    a_byte = tlm_sh[511:504];
+                    a_byte = tlm_sh[8*TLM_BYTES-1 -: 8];
                 else if (live_r) begin     // FWFT FIFO: byte now, pop it
                     a_byte = pb_data;
                     pb_pop = 1'b1;

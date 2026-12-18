@@ -1,10 +1,10 @@
 // -----------------------------------------------------------------------------
-// telemetry: builds the 64-byte status record that udp_mjpeg_streamer sends to
+// telemetry: builds the 80-byte status record that udp_mjpeg_streamer sends to
 // its own UDP port (HDMI2UDP_TELEMETRY_PORT) every PERIOD_CYC clocks.
 // PC side: scripts/telemetry.py (same table), scripts/dashboard.py.
 //
 // Record, big-endian, byte offset first on the wire:
-//   0  "H2UT"                     4  version (1)
+//   0  "H2UT"                     4  version (2; version 1 = bytes 0-63 only)
 //   5  flags: 7 packet-buffer overflow  6 video-FIFO overflow  5 VSync pol.
 //             4 HSync polarity  3 timing OK  2 VSync seen  1 video present
 //             0 TMDS clock locked; while this is 0, bytes 7, 16 and 22-53 are 0
@@ -21,6 +21,11 @@
 //  54  TMDS lock losses          56 reserved
 //  58  broken JPEG frames: encoder output     60 bytes sent to Ethernet
 //  62  JPEG frames sent (16, wraps)
+//  64  DDR3: bit 0 calibrated, bits 2:1 memory test phase (0 wait, 1 write,
+//       2 read), bit 7 errors seen                 65 reserved
+//  66  DDR3 test passes (16, wraps)   68 DDR3 words read back wrong (32)
+//  72  DDR3 last pass, ui_clk (100 MHz) cycles (32): write + read of 256 MB
+//  76  reserved (32)
 // Counters are cumulative since reset unless marked "/s".
 // -----------------------------------------------------------------------------
 `default_nettype none
@@ -35,8 +40,9 @@ module telemetry #(
     input  wire [7:0]   dip,          // synchronous
     input  wire [11:0]  temp_code,
     input  wire [15:0]  frames_sent,
+    input  wire [82:0]  ddr,          // {calibrated, phase[1:0], passes[15:0], errors[31:0], pass_cyc[31:0]}
     output reg          req  = 1'b0,  // record ready; held until ack
-    output reg  [511:0] data = 512'd0,
+    output reg  [639:0] data = 640'd0,
     input  wire         ack
 );
     // mon: {locked, present, saw_vsync, timing_ok, hs_pol, vs_pol}, lock_loss,
@@ -76,7 +82,7 @@ module telemetry #(
                     req  <= 1'b1;
                     num  <= num + 1'b1;
                     data <= {
-                        "H2UT", 8'd1,
+                        "H2UT", 8'd2,
                         enc_diag[49], enc_diag[48], vs_pol, hs_pol,
                         timing_ok, saw_vsync, present, locked,
                         dip, 5'd0, aerr,
@@ -88,7 +94,9 @@ module telemetry #(
                         line_err, lnk0, lnk1, lnk2, str0, str1, str2,
                         3'd0, eye0, 3'd0, eye1, 3'd0, eye2, 8'd0,
                         lock_loss, 16'd0,
-                        enc_diag[15:0], enc_diag[31:16], frames_sent};
+                        enc_diag[15:0], enc_diag[31:16], frames_sent,
+                        |ddr[63:32], 4'd0, ddr[81:80], ddr[82], 8'd0,
+                        ddr[79:64], ddr[63:32], ddr[31:0], 32'd0};
                 end
             end else
                 per <= per + 1'b1;

@@ -93,7 +93,11 @@ module hdmi2udp_top #(
     parameter integer EXP_H_ACTIVE   = 1280,
     parameter integer EXP_V_ACTIVE   = 720,
     parameter integer EXP_H_TOTAL    = 1650,
-    parameter integer EXP_V_TOTAL    = 750
+    parameter integer EXP_V_TOTAL    = 750,
+    // DDR3 (MIG + endless memory test, results in the telemetry). 0 = leave
+    // the controller out (tb_top: no DDR3 model).
+    parameter [0:0]   USE_DDR3       = 1'b1,
+    parameter [0:0]   DDR_TEST       = 1'b1       // 0: MIG calibrates, memory test stays idle
 ) (
     input  wire       clk100,
     input  wire       btn_rst,
@@ -115,7 +119,24 @@ module hdmi2udp_top #(
     output wire       eth_txc,
     output wire [3:0] eth_txd,
     output wire       eth_tx_ctl,
-    output wire       eth_rst_n
+    output wire       eth_rst_n,
+
+    // DDR3 (MT41J128M16, x16, bank 34; pins in rtl/ddr3/ddr3_mig.prj)
+    inout  wire [15:0] ddr3_dq,
+    inout  wire [1:0]  ddr3_dqs_p,
+    inout  wire [1:0]  ddr3_dqs_n,
+    output wire [13:0] ddr3_addr,
+    output wire [2:0]  ddr3_ba,
+    output wire        ddr3_ras_n,
+    output wire        ddr3_cas_n,
+    output wire        ddr3_we_n,
+    output wire        ddr3_reset_n,
+    output wire [0:0]  ddr3_ck_p,
+    output wire [0:0]  ddr3_ck_n,
+    output wire [0:0]  ddr3_cke,
+    output wire [0:0]  ddr3_cs_n,
+    output wire [1:0]  ddr3_dm,
+    output wire [0:0]  ddr3_odt
 );
     // ======================= clocks & resets ================================
     wire clk200, clk_sys, clk125, clk125_txc, mmcm_locked;
@@ -325,7 +346,7 @@ module hdmi2udp_top #(
     );
 
     wire         tlm_req, tlm_ack;
-    wire [511:0] tlm_data;
+    wire [639:0] tlm_data;
     wire [15:0]  frames_sent;
     wire [7:0]  gmii_txd;
     wire        gmii_tx_en;
@@ -336,7 +357,8 @@ module hdmi2udp_top #(
         .ALT_PERIOD_CYC(ETH_ALT_CYC), .ALT_REPEAT(ETH_ALT_REP),
         .SRC_MAC(ETH_SRC_MAC), .DST_MAC(ETH_DST_MAC),
         .SRC_IP(ETH_SRC_IP), .DST_IP(ETH_DST_IP),
-        .SRC_PORT(ETH_PORT), .DST_PORT(ETH_PORT), .TLM_PORT(ETH_TLM_PORT)
+        .SRC_PORT(ETH_PORT), .DST_PORT(ETH_PORT), .TLM_PORT(ETH_TLM_PORT),
+        .TLM_BYTES(80)
     ) u_streamer (
         .clk(clk125), .rst(rst_125), .enable(eth_go), .alt_rate(eth_100fps),
         .live(eth_live),
@@ -378,10 +400,68 @@ module hdmi2udp_top #(
     end endgenerate
     wire [11:0] temp_code;
     die_temp u_die_temp (.clk(clk125), .rst(rst_125), .code(temp_code));
+
+    // ======================= DDR3 ===========================================
+    // MIG 7-series (build/ip/ddr3_mig from rtl/ddr3/ddr3_mig.prj): 400 MHz
+    // DDR3-800, 4:1 -> ui_clk 100 MHz, 128-bit native port. sys_clk_i and the
+    // IDELAYCTRL reference both come from clk200. XADC is ours (die_temp), so
+    // the MIG gets the temperature through device_temp_i.
+    wire [82:0] ddr_status;     // {calibrated, phase, passes, errors, pass_cyc}, clk125
+    generate if (USE_DDR3) begin : g_ddr3
+        wire         ui_clk, ui_rst, calib_done;
+        wire [27:0]  app_addr;
+        wire [2:0]   app_cmd;
+        wire         app_en, app_wdf_wren, app_wdf_end, app_rdy, app_wdf_rdy;
+        wire [127:0] app_wdf_data, app_rd_data;
+        wire [15:0]  app_wdf_mask;
+        wire         app_rd_data_valid, app_rd_data_end;
+        wire [11:0]  temp_ui;
+        cdc_bus_handshake #(.W(12)) u_cdc_temp (
+            .src_clk(clk125), .src_rst(rst_125), .src_data(temp_code),
+            .dst_clk(ui_clk), .dst_rst(1'b0), .dst_data(temp_ui), .dst_valid()
+        );
+        ddr3_mig u_mig (
+            .ddr3_dq(ddr3_dq), .ddr3_dqs_p(ddr3_dqs_p), .ddr3_dqs_n(ddr3_dqs_n),
+            .ddr3_addr(ddr3_addr), .ddr3_ba(ddr3_ba), .ddr3_ras_n(ddr3_ras_n),
+            .ddr3_cas_n(ddr3_cas_n), .ddr3_we_n(ddr3_we_n), .ddr3_reset_n(ddr3_reset_n),
+            .ddr3_ck_p(ddr3_ck_p), .ddr3_ck_n(ddr3_ck_n), .ddr3_cke(ddr3_cke),
+            .ddr3_cs_n(ddr3_cs_n), .ddr3_dm(ddr3_dm), .ddr3_odt(ddr3_odt),
+            .sys_clk_i(clk200), .sys_rst(arst),
+            .app_addr(app_addr), .app_cmd(app_cmd), .app_en(app_en),
+            .app_wdf_data(app_wdf_data), .app_wdf_end(app_wdf_end), .app_wdf_mask(app_wdf_mask),
+            .app_wdf_wren(app_wdf_wren), .app_rd_data(app_rd_data),
+            .app_rd_data_end(app_rd_data_end), .app_rd_data_valid(app_rd_data_valid),
+            .app_rdy(app_rdy), .app_wdf_rdy(app_wdf_rdy),
+            .app_sr_req(1'b0), .app_ref_req(1'b0), .app_zq_req(1'b0),
+            .app_sr_active(), .app_ref_ack(), .app_zq_ack(),
+            .ui_clk(ui_clk), .ui_clk_sync_rst(ui_rst), .init_calib_complete(calib_done),
+            .device_temp_i(temp_ui), .device_temp()
+        );
+        wire [15:0] passes;
+        wire [31:0] errors, pass_cyc;
+        wire [1:0]  phase;
+        ddr3_memtest u_memtest (
+            .clk(ui_clk), .rst(ui_rst), .calib_done(calib_done & DDR_TEST),
+            .app_addr(app_addr), .app_cmd(app_cmd), .app_en(app_en),
+            .app_wdf_data(app_wdf_data), .app_wdf_wren(app_wdf_wren), .app_wdf_end(app_wdf_end),
+            .app_wdf_mask(app_wdf_mask), .app_rdy(app_rdy), .app_wdf_rdy(app_wdf_rdy),
+            .app_rd_data(app_rd_data), .app_rd_data_valid(app_rd_data_valid),
+            .passes(passes), .errors(errors), .pass_cyc(pass_cyc), .phase(phase)
+        );
+        reg calib_ui = 1'b0;
+        always @(posedge ui_clk) calib_ui <= calib_done;
+        cdc_bus_handshake #(.W(83)) u_cdc_ddr (
+            .src_clk(ui_clk), .src_rst(ui_rst),
+            .src_data({calib_ui, phase, passes, errors, pass_cyc}),
+            .dst_clk(clk125), .dst_rst(rst_125), .dst_data(ddr_status), .dst_valid()
+        );
+    end else begin : g_no_ddr3
+        assign ddr_status = 83'd0;
+    end endgenerate
     telemetry #(.PERIOD_CYC(TLM_PERIOD_CYC)) u_telemetry (
         .clk(clk125), .rst(rst_125), .mon(mon_tlm),
         .enc_diag({p_ovf, d_v_ovf, d_peak_kb, d_fps_enc, d_brk_pkt, d_brk_enc}),
-        .dip(sw125), .temp_code(temp_code), .frames_sent(frames_sent),
+        .dip(sw125), .temp_code(temp_code), .frames_sent(frames_sent), .ddr(ddr_status),
         .req(tlm_req), .data(tlm_data), .ack(tlm_ack)
     );
 

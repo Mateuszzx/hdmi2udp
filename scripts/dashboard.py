@@ -168,6 +168,11 @@ def show_status(b):
             line.append(status(t["timing_ok"], "720p60 timing", "Not 720p60: not encoded"))
         line.append(status(not (t["video_fifo_overflow"] or t["packet_buffer_overflow"]),
                            "Buffers OK", "Buffer overflow since reset"))
+        if t["ddr_calibrated"] is not None:
+            if not t["ddr_calibrated"]:
+                line.append(status(False, "", "DDR3 not calibrated"))
+            else:
+                line.append(status(t["ddr_errors"] == 0, "DDR3 test OK", "DDR3 read-back errors"))
         st.markdown("&emsp;".join(line))
 
     none = "–"
@@ -263,6 +268,14 @@ def show_details(b):
         "Highest packet buffer fill": f"{t['peak_buffer_kb']} of 32 KB",
         "DIP switches 1–8": " ".join(on[s] for s in t["dip"]),
     }
+    if t["ddr_calibrated"] is not None:
+        rows |= {
+            "DDR3 calibrated": "yes" if t["ddr_calibrated"] else "no",
+            "DDR3 test: passes / phase": f"{t['ddr_passes']} / {t['ddr_phase']}",
+            "DDR3 words read back wrong": t["ddr_errors"],
+            "DDR3 test speed (write + read 256 MB)":
+                f"{t['ddr_mb_s']} MB/s, {t['ddr_pass_s']:.3f} s per pass" if t["ddr_pass_s"] else "–",
+        }
     st.dataframe(pd.DataFrame({"Value": rows.keys(), "Reading": map(str, rows.values())}),
                  hide_index=True, width="stretch", height="content")
 

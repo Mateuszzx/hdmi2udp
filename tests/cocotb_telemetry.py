@@ -37,6 +37,8 @@ async def start(dut, live):
     dut.enc_diag.value = pack([(1, 1), (0, 1), (17, 8), (59, 8), (6, 16), (3, 16)])
     dut.dip.value = 0b00100001
     dut.temp_code.value = 2600
+    # DDR3: calibrated, reading, 321 passes, 5 errors, 0.537 s per pass (= 1000 MB/s)
+    dut.ddr.value = pack([(1, 1), (2, 2), (321, 16), (5, 32), (53_687_091, 32)])
     dut.pk_valid.value = dut.pk_len.value = dut.pk_last.value = dut.pb_data.value = 0
     for _ in range(5):
         await RisingEdge(dut.clk)
@@ -88,7 +90,8 @@ async def live_video(dut):
         peak_buffer_kb=17, temp_c=46.8, pixel_clock_mhz=74.25, h_active=1280, h_total=1650,
         h_sync=40, v_active=720, v_total=750, v_sync=5, line_errors=777,
         link_errors=[11, 22, 33], rule_violations=[101, 202, 303], eye_taps=[13, 14, 15],
-        lock_losses=0x1234, broken_encoder=3, broken_ethernet=6)
+        lock_losses=0x1234, broken_encoder=3, broken_ethernet=6,
+        ddr_calibrated=True, ddr_phase="read", ddr_passes=321, ddr_errors=5, ddr_mb_s=1000)
     got = {k: t[k] for k in want}
     assert got == want, {k: (got[k], want[k]) for k in want if got[k] != want[k]}
     dut._log.info(f"{len(tlm)} records between {len(video)} video packets")
