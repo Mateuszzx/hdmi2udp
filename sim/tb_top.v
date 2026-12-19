@@ -4,7 +4,6 @@
 //
 //   video_timing_gen --> rgb2dvi (TB, "Raspberry Pi") ==TMDS==> hdmi2udp_top
 //        (74.25 MHz)                                      dvi2rgb -> monitor
-//                                                         rgb2dvi -> HDMI OUT
 //
 // Raster: 64x32 active, 200 px HBLANK (dvi2rgb needs >= 128 consecutive
 // control tokens per line to align), 264x62 total -> 3.6 us lines.
@@ -14,7 +13,7 @@
 //   * pLocked, LED "valid video", LED "timing OK"
 //   * every received pixel equals the transmitted colour bar (DVI {R,B,G})
 //   * measured pixel clock (74.25 MHz) via the CDC snapshot
-//   * HDMI OUT is driven (TMDS clock toggling)
+//   * telemetry record: measured values and die temperature (sim.sh: 45 C)
 // -----------------------------------------------------------------------------
 `timescale 1ps/1ps
 `default_nettype none
@@ -58,8 +57,6 @@ module tb_top;
     wire [7:0] led, seg;
     wire [3:0] seg_en;
     wire       scl, sda, hpd;
-    wire       out_clk_p, out_clk_n;
-    wire [2:0] out_p, out_n;
     pullup (scl);
     pullup (sda);
 
@@ -69,15 +66,15 @@ module tb_top;
         .STALE_CYC(2_000), .REFRESH_CYC(20), .PIX_TIMEOUT_CYC(200_000),
         .EXP_H_ACTIVE(HA), .EXP_V_ACTIVE(VA),
         .EXP_H_TOTAL(HA+HFP+HS+HBP), .EXP_V_TOTAL(VA+VFP+VS+VBP),
-        .ENC_W(HA), .ENC_H(VA), .ETH_RST_CYC(100), .ETH_WAIT_CYC(100)
+        .ENC_W(HA), .ENC_H(VA), .ETH_RST_CYC(100), .ETH_WAIT_CYC(100),
+        .TLM_PERIOD_CYC(12_500),                         // 0.1 ms
+        .USE_DDR3(1'b0)                                  // no DDR3 model
     ) u_top (
         .clk100(clk100), .btn_rst(btn), .dip_sw(dip),
         .led(led), .seg(seg), .seg_en(seg_en),
         .hdmi_rx_clk_p(tx_clk_p), .hdmi_rx_clk_n(tx_clk_n),
         .hdmi_rx_p(tx_p), .hdmi_rx_n(tx_n),
         .hdmi_rx_scl(scl), .hdmi_rx_sda(sda), .hdmi_rx_hpd(hpd),
-        .hdmi_tx_clk_p(out_clk_p), .hdmi_tx_clk_n(out_clk_n),
-        .hdmi_tx_p(out_p), .hdmi_tx_n(out_n),
         .eth_txc(), .eth_txd(), .eth_tx_ctl(), .eth_rst_n()
     );
 
@@ -133,10 +130,6 @@ module tb_top;
             u_top.u_monitor.u_diag.strict_bad_q != 3'b000) sym_bad = sym_bad + 1;
     end
 
-    // HDMI OUT activity
-    integer out_clk_edges = 0;
-    always @(posedge out_clk_p) out_clk_edges = out_clk_edges + 1;
-
     task expect_true(input cond, input [8*32-1:0] what);
         begin
             if (cond !== 1'b1) begin
@@ -155,6 +148,7 @@ module tb_top;
     end
 
     integer pclk_meas;
+    reg [511:0] tlm_rec;
     initial begin
         $display("-- reset");
         #200_000;            // 200 ns
@@ -194,7 +188,18 @@ module tb_top;
                  u_top.u_streamer.frames_sent, u_top.u_enc.enabled, u_top.v_ovf, u_top.p_ovf);
         expect_true(u_top.u_streamer.frames_sent >= 1 && !u_top.v_ovf && !u_top.p_ovf,
                     "live JPEG frames sent, no overflow");
-        expect_true(out_clk_edges > 1000, "HDMI OUT TMDS clock running");
+        // telemetry record, byte n < 64 = tlm_rec[511-8n -: 8] (rtl/telemetry.v)
+        wait (u_top.temp_code != 0);
+        repeat (3) @(posedge u_top.tlm_ack);
+        tlm_rec = u_top.tlm_data[639:128];             // bytes 0-63 (64-79: DDR3, off here)
+        $display("   telemetry #%0d: flags %b, %0dx%0d, pclk %0d, temp code %0d",
+                 tlm_rec[415:384], tlm_rec[471:464], tlm_rec[319:304], tlm_rec[271:256],
+                 tlm_rec[335:320], tlm_rec[351:336]);
+        expect_true(tlm_rec[511:480] == "H2UT" && tlm_rec[467:464] == 4'b1111,
+                    "telemetry: locked, video, timing OK");
+        expect_true(tlm_rec[319:304] == HA && tlm_rec[271:256] == VA, "telemetry: active size");
+        expect_true(tlm_rec[335:320] >= 7423 && tlm_rec[335:320] <= 7427, "telemetry: pixel clock");
+        expect_true(tlm_rec[351:336] >= 2582 && tlm_rec[351:336] <= 2590, "telemetry: 45 C");
 
         if (errors == 0) $display("TEST PASSED: tb_top");
         else             $display("TEST FAILED: tb_top, %0d errors", errors);

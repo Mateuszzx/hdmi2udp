@@ -1,6 +1,6 @@
 # -----------------------------------------------------------------------------
 # Add all hdmi2udp sources to the already-open Vivado project (hdmi2udp.xpr):
-# own RTL, patched Digilent files (rtl/vendor), Digilent dvi2rgb/rgb2dvi,
+# own RTL, patched Digilent files (rtl/vendor), Digilent dvi2rgb,
 # mjpegZero, constraints, and the EDID / test-ROM file paths as generics.
 # Needs scripts/setup.sh to have run once (ip/ and rtl/mem/ are not in git).
 # In the Vivado Tcl console:   source <repo>/scripts/add_sources.tcl
@@ -22,12 +22,8 @@ proc add_if_missing {fileset files} {
 # ---- clean-up of things a GUI "add directory" pulls in ----
 # Digilent's internal debug ILAs (unused: kDebug = false)
 foreach f [get_files -quiet {*ila_pixclk.xci *ila_refclk.xci}] { remove_files $f }
-# rgb2dvi ships byte-identical copies of these three helpers; keep dvi2rgb's only
-foreach n {DVI_Constants SyncAsync SyncAsyncReset} {
-    foreach f [get_files -quiet -of_objects [get_filesets sources_1] */rgb2dvi/src/$n.vhd] {
-        remove_files $f
-    }
-}
+# HDMI OUT was dropped: remove rgb2dvi sources/constraints from older projects
+foreach f [get_files -quiet {*/rgb2dvi/src/*}] { remove_files $f }
 
 # the original Digilent dvi2rgb.vhd / TMDS_Decoder.vhd / TMDS_Clocking.vhd would clash with the
 # patched copies in rtl/vendor/ (same entity names)
@@ -47,6 +43,19 @@ foreach f {bram_sdp input_buffer dct_1d dct_2d quantizer huffman_encoder bitstre
     lappend mjz_files [file join $mjz $f.v]
 }
 add_if_missing sources_1 $mjz_files
+# hardh264 H.264 encoder (ip/hardh264, BSD) + our patched copies and additions
+# (rtl/vendor/hardh264: inter predictors, P buffer/headers, slice header, top level)
+set h264 [file join $root ip hardh264 src]
+set h264_files {}
+foreach f {misc h264components h264coretransform h264dctransform
+           h264dequantise h264invtransform h264recon h264cavlc h264tobytes} {
+    lappend h264_files [file join $h264 $f.vhd]
+}
+foreach f {h264intra4x4_p h264intra8x8cc_p h264quantise_p h264buffer_p h264_pmbhead h264header_slice
+           h264_enc_core} {
+    lappend h264_files [file join $root rtl vendor hardh264 $f.vhd]
+}
+add_if_missing sources_1 $h264_files
 
 set vhd {}
 foreach f {DVI_Constants SyncAsync SyncAsyncReset SyncBase GlitchFilter ResyncToBUFG
@@ -56,9 +65,6 @@ foreach f {DVI_Constants SyncAsync SyncAsyncReset SyncBase GlitchFilter ResyncTo
 # patched copies (extra debug ports for the link diagnostics), same entity names
 lappend vhd [file join $root rtl vendor TMDS_Decoder.vhd] [file join $root rtl vendor TMDS_Clocking.vhd] \
             [file join $root rtl vendor dvi2rgb.vhd]
-foreach f {ClockGen TMDS_Encoder OutputSERDES rgb2dvi} {
-    lappend vhd [file join $digi rgb2dvi src $f.vhd]
-}
 add_if_missing sources_1 $vhd
 
 set_property top hdmi2udp_top [get_filesets sources_1]
@@ -72,12 +78,14 @@ source [file join $root scripts eth_config.tcl]
 set_property generic [join [concat [list "EDID_FILE=\"$edid\"" "ETH_MEM_FILE=\"$mem\"" \
     "ETH_IDX_FILE=\"$idx\""] [hdmi2udp_eth_generics $root]] " "] [get_filesets sources_1]
 
+# DDR3 controller (Xilinx MIG from rtl/ddr3/ddr3_mig.prj, generated into build/ip)
+source [file join $root scripts gen_mig.tcl]
+hdmi2udp_mig $root
+
 # ---- constraints ----
 add_if_missing constrs_1 [list [file join $root constraints mimas_a7_m1.xdc] \
-                               [file join $digi dvi2rgb src dvi2rgb.xdc] \
-                               [file join $digi rgb2dvi src rgb2dvi.xdc]]
+                               [file join $digi dvi2rgb src dvi2rgb.xdc]]
 set_property SCOPED_TO_REF dvi2rgb [get_files dvi2rgb.xdc]
-set_property SCOPED_TO_REF rgb2dvi [get_files rgb2dvi.xdc]
 set_property target_constrs_file [get_files mimas_a7_m1.xdc] [get_filesets constrs_1]
 # Numato's full board XDC (older projects imported it) uses different port
 # names and is replaced by constraints/mimas_a7_m1.xdc: drop it if present

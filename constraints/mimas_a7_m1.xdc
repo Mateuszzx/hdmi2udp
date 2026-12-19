@@ -80,37 +80,57 @@ set_false_path -to [get_ports {eth_txc eth_txd[*] eth_tx_ctl eth_rst_n}]
 # pins double as configuration straps sampled when we release its reset.
 set_property BITSTREAM.CONFIG.UNUSEDPIN Pullnone [current_design]
 
-## ---------------- HDMI OUT (source) ----------------
-set_property -dict {PACKAGE_PIN L3 IOSTANDARD TMDS_33} [get_ports hdmi_tx_clk_p]
-set_property -dict {PACKAGE_PIN K3 IOSTANDARD TMDS_33} [get_ports hdmi_tx_clk_n]
-set_property -dict {PACKAGE_PIN B1 IOSTANDARD TMDS_33} [get_ports {hdmi_tx_p[0]}]
-set_property -dict {PACKAGE_PIN A1 IOSTANDARD TMDS_33} [get_ports {hdmi_tx_n[0]}]
-set_property -dict {PACKAGE_PIN E1 IOSTANDARD TMDS_33} [get_ports {hdmi_tx_p[1]}]
-set_property -dict {PACKAGE_PIN D1 IOSTANDARD TMDS_33} [get_ports {hdmi_tx_n[1]}]
-set_property -dict {PACKAGE_PIN G1 IOSTANDARD TMDS_33} [get_ports {hdmi_tx_p[2]}]
-set_property -dict {PACKAGE_PIN F1 IOSTANDARD TMDS_33} [get_ports {hdmi_tx_n[2]}]
-
 ## ---------------- timing exceptions ----------------
 ## Board clock (+ MMCM 200/100 MHz) and recovered pixel clock (+ everything
-## derived from it inside dvi2rgb/rgb2dvi) are unrelated. All crossings go
+## derived from it inside dvi2rgb) are unrelated. All crossings go
 ## through sync_bit / reset_sync / cdc_bus_handshake or Digilent's SyncAsync.
 set_clock_groups -asynchronous \
     -group [get_clocks -include_generated_clocks clk100] \
     -group [get_clocks -include_generated_clocks tmds_rx_clk]
 
-## clk125 <-> clk_sys come from the same MMCM, so they are timed as related
-## (2 ns between edges). The MJPEG diagnostics cross them through a
-## req/ack handshake (cdc_bus_handshake: data held stable, req/ack double-
-## synchronised), so only the wire delay matters.
+## clk125, clk_sys and the DDR3 ui_clk (MIG MMCM, fed by clk200) all derive
+## from clk100, so they are timed as related (2 ns between edges). Every
+## crossing between them uses a cdc_bus_handshake instance named u_cdc_*
+## (u_cdc_enc: MJPEG diagnostics, u_cdc_tlm: telemetry snapshot, u_cdc_ddr:
+## DDR3 test status, u_cdc_temp: die temperature for the MIG). The data is
+## held stable and req/ack are double-synchronised, so only the wire delay
+## matters.
 set_max_delay -datapath_only 8.0 \
-    -from [get_cells -hier -filter {NAME =~ *u_cdc_enc/hold_reg*}] \
-    -to   [get_cells -hier -filter {NAME =~ *u_cdc_enc/dst_data_reg*}]
+    -from [get_cells -hier -filter {NAME =~ *u_cdc_*/hold_reg*}] \
+    -to   [get_cells -hier -filter {NAME =~ *u_cdc_*/dst_data_reg*}]
 set_max_delay -datapath_only 8.0 \
-    -from [get_cells -hier -filter {NAME =~ *u_cdc_enc/req_reg}] \
-    -to   [get_cells -hier -filter {NAME =~ *u_cdc_enc/u_req_sync/sr_reg[0]}]
+    -from [get_cells -hier -filter {NAME =~ *u_cdc_*/req_reg}] \
+    -to   [get_cells -hier -filter {NAME =~ *u_cdc_*/u_req_sync/sr_reg[0]}]
 set_max_delay -datapath_only 8.0 \
-    -from [get_cells -hier -filter {NAME =~ *u_cdc_enc/ack_reg}] \
-    -to   [get_cells -hier -filter {NAME =~ *u_cdc_enc/u_ack_sync/sr_reg[0]}]
+    -from [get_cells -hier -filter {NAME =~ *u_cdc_*/ack_reg}] \
+    -to   [get_cells -hier -filter {NAME =~ *u_cdc_*/u_ack_sync/sr_reg[0]}]
+
+## DDR3 frame buffer (framebuf): async_fifo instances u_afifo_* between clk125
+## and ui_clk. Gray-coded pointers through two flip-flops; the memories are
+## block RAMs (no timing path from one port's clock to the other's). The
+## MIG's calibration flag reaches clk125 through sync_bit u_sync_cal.
+set_max_delay -datapath_only 8.0 \
+    -from [get_cells -hier -filter {NAME =~ *u_afifo_*/wgray_reg*}] \
+    -to   [get_cells -hier -filter {NAME =~ *u_afifo_*/wgray_r1_reg*}]
+set_max_delay -datapath_only 8.0 \
+    -from [get_cells -hier -filter {NAME =~ *u_afifo_*/rgray_reg*}] \
+    -to   [get_cells -hier -filter {NAME =~ *u_afifo_*/rgray_w1_reg*}]
+set_max_delay -datapath_only 8.0 \
+    -from [get_clocks -of_objects [get_pins -hier -filter {NAME =~ *u_mig/ui_clk}]] \
+    -to   [get_cells -hier -filter {NAME =~ *u_sync_cal/sr_reg[0]}]
+
+## H.264 path (h264_path): the encoders run on clk50 (CLK) + clk_sys (CLK2),
+## same MMCM, edges aligned - timed as synchronous. Their output (tobytes and
+## h264_out on clk_sys) reaches clk125 through async_fifo u_afifo_o* (covered
+## above); the output-overflow flag through sync_bit u_sync_oovf.
+set_max_delay -datapath_only 8.0 \
+    -from [get_clocks -of_objects [get_pins u_clk_gen/u_bufg_sys/O]] \
+    -to   [get_cells -hier -filter {NAME =~ *u_sync_oovf/sr_reg[0]}]
+
+## Clock regions: the HDMI RX (bank 35, X1Y1) needs that region's MMCM for
+## dvi2rgb; the DDR3 (bank 34, X1Y0) needs that region's MMCM and PLL for the
+## MIG. clk_gen's MMCM is fed through a BUFG, so it goes to the left half.
+set_property LOC MMCME2_ADV_X0Y1 [get_cells u_clk_gen/u_mmcm]
 
 ## Human-speed I/O
 set_false_path -from [get_ports {btn_rst dip_sw[*]}]

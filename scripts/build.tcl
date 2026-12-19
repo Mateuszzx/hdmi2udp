@@ -76,13 +76,24 @@ foreach f {DVI_Constants SyncAsync SyncAsyncReset SyncBase GlitchFilter ResyncTo
 # patched copies (extra debug ports for the link diagnostics), same entity names
 read_vhdl [list [file join $root rtl vendor TMDS_Decoder.vhd] [file join $root rtl vendor TMDS_Clocking.vhd] \
                 [file join $root rtl vendor dvi2rgb.vhd]]
-foreach f {ClockGen TMDS_Encoder OutputSERDES rgb2dvi} {
-    read_vhdl [file join $digi rgb2dvi src $f.vhd]
+# hardh264 H.264 encoder (ip/hardh264, BSD) + our patched copies and additions
+# (rtl/vendor/hardh264: inter predictors, P buffer/headers, slice header, top level)
+set h264 [file join $root ip hardh264 src]
+foreach f {misc h264components h264coretransform h264dctransform
+           h264dequantise h264invtransform h264recon h264cavlc h264tobytes} {
+    read_vhdl [file join $h264 $f.vhd]
 }
+foreach f {h264intra4x4_p h264intra8x8cc_p h264quantise_p h264buffer_p h264_pmbhead h264header_slice
+           h264_enc_core} {
+    read_vhdl [file join $root rtl vendor hardh264 $f.vhd]
+}
+
+# DDR3 controller: Xilinx MIG generated from rtl/ddr3/ddr3_mig.prj into build/ip
+source [file join $root scripts gen_mig.tcl]
+hdmi2udp_mig $root synth
 
 read_xdc [file join $root constraints mimas_a7_m1.xdc]
 read_xdc -ref dvi2rgb [file join $digi dvi2rgb src dvi2rgb.xdc]
-read_xdc -ref rgb2dvi [file join $digi rgb2dvi src rgb2dvi.xdc]
 
 set edid [file join $digi dvi2rgb src dgl_720p_cea.data]
 set mem [file join $root rtl mem test_mjpeg.mem]
@@ -91,6 +102,11 @@ set idx [file join $root rtl mem test_mjpeg_idx.mem]
 source [file join $root scripts eth_config.tcl]
 set eth_generics {}
 foreach g [hdmi2udp_eth_generics $root] { lappend eth_generics -generic $g }
+# extra top-level generics for experiments, e.g. HDMI2UDP_GENERICS="USE_DDR3=1'b0"
+if {[info exists ::env(HDMI2UDP_GENERICS)]} {
+    foreach g $::env(HDMI2UDP_GENERICS) { lappend eth_generics -generic $g }
+    puts "hdmi2udp: extra generics $::env(HDMI2UDP_GENERICS)"
+}
 
 synth_design -top hdmi2udp_top -generic "EDID_FILE=\"$edid\"" \
     -generic "ETH_MEM_FILE=\"$mem\"" -generic "ETH_IDX_FILE=\"$idx\"" {*}$eth_generics
@@ -99,9 +115,14 @@ report_utilization -file [file join $out utilization_synth.rpt]
 if {$stage eq "synth"} { puts "Stopped after synthesis."; return }
 
 opt_design
-place_design
-phys_opt_design
-route_design
+# timing-driven settings: with both encoders (H.264 + MJPEG) the device is
+# ~65 % full and mjpegZero's 125 MHz Huffman path is mostly routing delay
+place_design -directive ExtraTimingOpt
+phys_opt_design -directive AggressiveExplore
+route_design -directive Explore
+if {[get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]] < 0} {
+    phys_opt_design -directive AggressiveExplore      ;# post-route, only if needed
+}
 write_checkpoint -force [file join $out post_route.dcp]
 report_timing_summary -max_paths 20 -file [file join $out timing_summary.rpt]
 report_cdc -details -file [file join $out cdc.rpt]

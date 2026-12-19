@@ -7,11 +7,13 @@
 // payload stream must equal the JPEG frames from the ROM file, in order,
 // wrapping around after the last frame. Packets are written to
 // udp_mjpeg.pcap (no preamble/FCS) for scripts/check_pcap.py / Wireshark.
+// Last phase: live packets of 1..100 bytes (counter pattern) - short ones
+// must be zero-padded to the 60-byte Ethernet minimum (64 with FCS).
 // -----------------------------------------------------------------------------
 `timescale 1ns/1ps
 `default_nettype none
 module tb_udp_mjpeg;
-    localparam integer N_FRAMES = 5, ROM_DEPTH = 131072, MAXP = 1400, REP = 2;
+    localparam integer N_FRAMES = 4, ROM_DEPTH = 32768, MAXP = 1400, REP = 2;
     localparam integer PER = 30_000, ALT_PER = 50_000;   // > one frame's wire time (~23k)
     localparam [47:0] SRC_MAC = 48'h02_00_00_00_00_01, DST_MAC = 48'hFF_FF_FF_FF_FF_FF;
     localparam [31:0] SRC_IP = 32'hC0A80180, DST_IP = 32'hFFFFFFFF;
@@ -20,6 +22,17 @@ module tb_udp_mjpeg;
     always #4.0 clk = ~clk;                         // 125 MHz
     initial begin #2.0; forever #4.0 clk90 = ~clk90; end   // +90 deg
     reg rst = 1, alt = 0;
+    // live packet source (last phase): lengths below, payload = byte counter
+    reg live_tb = 1'b0;
+    integer lq [0:6];
+    initial begin lq[0] = 1; lq[1] = 5; lq[2] = 9; lq[3] = 17; lq[4] = 18; lq[5] = 19; lq[6] = 100; end
+    integer lq_i = 0;
+    reg [7:0] lbyte = 8'd0;
+    wire pk_pop_tb, pb_pop_tb;
+    always @(posedge clk) begin
+        if (pk_pop_tb) lq_i <= lq_i + 1;
+        if (pb_pop_tb) lbyte <= lbyte + 1'b1;
+    end
 
     wire [7:0] txd;
     wire       tx_en;
@@ -30,9 +43,10 @@ module tb_udp_mjpeg;
         .FRAME_PERIOD_CYC(PER), .FRAME_REPEAT(REP), .ALT_PERIOD_CYC(ALT_PER), .ALT_REPEAT(REP),
         .MAX_PAYLOAD(MAXP),
         .SRC_MAC(SRC_MAC), .DST_MAC(DST_MAC), .SRC_IP(SRC_IP), .DST_IP(DST_IP)
-    ) dut (.clk(clk), .rst(rst), .enable(1'b1), .alt_rate(alt), .live(1'b0),
-           .pk_valid(1'b0), .pk_len(11'd0), .pk_last(1'b0), .pk_pop(),
-           .pb_data(8'd0), .pb_pop(), .txd(txd), .tx_en(tx_en),
+    ) dut (.tlm_req(1'b0), .tlm_data(512'd0), .tlm_ack(),
+        .clk(clk), .rst(rst), .enable(1'b1), .alt_rate(alt), .live(live_tb),
+           .pk_valid(live_tb && lq_i < 7), .pk_len(lq[lq_i < 7 ? lq_i : 0]), .pk_last(1'b1),
+           .pk_pop(pk_pop_tb), .pb_data(lbyte), .pb_pop(pb_pop_tb), .txd(txd), .tx_en(tx_en),
            .frames_sent(frames_sent));
 
     wire       txc, tx_ctl;
@@ -66,6 +80,7 @@ module tb_udp_mjpeg;
     // ---------------------------------------------------------- PHY receiver
     integer   n = 0, errors = 0, packets = 0, frames_ok = 0;
     integer   exp_frame = 0, exp_pos = 0, exp_rep = 0;
+    integer   live_pk = 0, live_padded = 0, live_byte = 0;
     reg [3:0] lo;
     reg       ctl_r, in_pkt = 0;
     integer   fd;
@@ -110,10 +125,21 @@ module tb_udp_mjpeg;
             plen = {pkt[46], pkt[47]} - 8;
             if ({pkt[24], pkt[25]} !== plen + 28) fail("IP total length");
             if ({pkt[42], pkt[43]} !== 16'd5000 || {pkt[44], pkt[45]} !== 16'd5000) fail("UDP ports");
-            if (n !== 50 + plen + 4) fail("frame length");
+            // at least 60 bytes before the FCS: zero padding after the payload
+            if (n !== ((50 + plen < 68) ? 68 : 50 + plen) + 4) fail("frame length (min 60 + FCS)");
+            for (i = 50 + plen; i < n - 4; i = i + 1) if (pkt[i] !== 8'h00) fail("padding not zero");
             if (plen > MAXP || plen < 1) fail("payload size");
             fcs = crc_bitwise(n - 4);
             if ({pkt[n-1], pkt[n-2], pkt[n-3], pkt[n-4]} !== fcs) fail("FCS");
+            if (dut.live_r) begin         // live packet (live phase): counter pattern
+                for (i = 0; i < plen; i = i + 1) begin
+                    if (pkt[50+i] !== live_byte[7:0]) fail("live payload byte");
+                    live_byte = live_byte + 1;
+                end
+                if (plen !== lq[live_pk]) fail("live packet length");
+                if (50 + plen < 68) live_padded = live_padded + 1;
+                live_pk = live_pk + 1;
+            end else
             // payload == next bytes of the expected JPEG frame
             for (i = 0; i < plen; i = i + 1) begin
                 if (pkt[50+i] !== rom[idx[2*exp_frame] + exp_pos]) fail("payload byte");
@@ -173,7 +199,6 @@ module tb_udp_mjpeg;
         @(negedge clk) rst = 0;
         wait (frames_ok == N_FRAMES * REP + 1);     // all frames (repeated) + wrap-around
         repeat (100) @(posedge clk);
-        $fclose(fd);
         $display("   %0d packets, %0d complete frames, frames_sent=%0d", packets, frames_ok, frames_sent);
         // frame period follows the rate select
         measure_period(PER,     "main rate");
@@ -181,6 +206,14 @@ module tb_udp_mjpeg;
         @(posedge frames_sent[0] or negedge frames_sent[0]);   // let the switch settle
         measure_period(ALT_PER, "alt rate ");
         alt = 0;
+        // short live packets: padded to the minimum frame size
+        @(negedge in_pkt);                     // between two frames
+        live_tb = 1'b1;
+        wait (live_pk == 7);
+        repeat (50) @(posedge clk);
+        if (live_padded == 4) $display("  ok   7 live packets of 1..100 bytes, 4 of them padded to 60+4 bytes");
+        else begin errors = errors + 1; $display("ERROR  live packets: %0d of 7 seen, %0d padded (want 4)", live_pk, live_padded); end
+        $fclose(fd);
         if (errors == 0) $display("TEST PASSED: tb_udp_mjpeg");
         else             $display("TEST FAILED: tb_udp_mjpeg, %0d errors", errors);
         $finish;

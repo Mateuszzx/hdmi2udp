@@ -20,7 +20,7 @@ module tb_enc_diag;
     enc_diag #(.CLK_HZ(1000), .LEVEL_W(16)) dut (
         .clk(clk), .rst(rst), .enc_data(ed), .enc_valid(ev),
         .pkt_data(kd), .pkt_pop(kp), .pkt_level(lvl),
-        .v_ovf_async(1'b1), .p_ovf(1'b0),
+        .v_ovf_async(1'b1), .p_ovf(1'b0), .jpeg(1'b1), .frame_tick(1'b0),
         .brk_enc(brk_enc), .brk_pkt(brk_pkt), .fps_enc(fps_enc), .peak_kb(peak_kb), .v_ovf(v_ovf));
 
     task ebyte(input [7:0] b); begin ed <= b; ev <= 1; @(posedge clk); ev <= 0; @(posedge clk); end endtask

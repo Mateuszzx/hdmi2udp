@@ -41,7 +41,7 @@ proc hdmi2udp_mac_hex {mac} {
 
 proc hdmi2udp_eth_generics {root} {
     set cfg [hdmi2udp_read_env [file join $root .env]]
-    foreach k {HDMI2UDP_SRC_IP HDMI2UDP_PORT HDMI2UDP_DST_IP HDMI2UDP_DST_MAC HDMI2UDP_PC_IFACE} {
+    foreach k {HDMI2UDP_SRC_IP HDMI2UDP_PORT HDMI2UDP_TELEMETRY_PORT HDMI2UDP_DST_IP HDMI2UDP_DST_MAC HDMI2UDP_PC_IFACE} {
         if {[info exists ::env($k)]} { dict set cfg $k [string trim $::env($k)] }
         if {![dict exists $cfg $k]} { dict set cfg $k "" }
     }
@@ -62,10 +62,13 @@ proc hdmi2udp_eth_generics {root} {
     }
     set v [dict get $cfg HDMI2UDP_SRC_IP]
     if {$v ne ""} { lappend g "ETH_SRC_IP=[hdmi2udp_ip_hex $v]" }
-    set v [dict get $cfg HDMI2UDP_PORT]
-    if {$v ne ""} {
-        if {![string is integer -strict $v] || $v < 1 || $v > 65535} { error "bad UDP port: $v" }
-        lappend g "ETH_PORT=16'd$v"
+    foreach {k param default} {HDMI2UDP_PORT ETH_PORT 5000 HDMI2UDP_TELEMETRY_PORT ETH_TLM_PORT 5010} {
+        set v [dict get $cfg $k]
+        if {$v eq ""} { set v $default }
+        if {![string is integer -strict $v] || $v < 1 || $v > 65535} { error "bad UDP port in $k: $v" }
+        if {[info exists seen($v)]} { error "HDMI2UDP_PORT and HDMI2UDP_TELEMETRY_PORT must differ" }
+        set seen($v) 1
+        lappend g "$param=16'd$v"
     }
     puts "hdmi2udp Ethernet: [expr {$mac eq "" ? "broadcast" : "unicast to $ip ($mac)"}],\
  generics: [expr {[llength $g] ? $g : "defaults"}]"

@@ -1,0 +1,10 @@
+# scripts/dashboard.py: reachable from this PC only, no usage statistics
+[server]
+address = "localhost"
+headless = false
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"

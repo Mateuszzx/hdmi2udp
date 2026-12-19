@@ -10,6 +10,7 @@ matching tests/cocotb_<module>.py. The Verilog/xsim testbenches in sim/
 primitives that Icarus cannot simulate.
 """
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ from cocotb_tools.runner import get_runner
 TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parent
 RTL = ROOT / "rtl"
+sys.path.insert(0, str(ROOT / "scripts"))   # the runner hands sys.path to the simulator
 MJZ = ROOT / "ip" / "mjpegZero" / "rtl"
 MJPEGZERO = [MJZ / f"{n}.v" for n in (
     "bram_sdp", "input_buffer", "dct_1d", "dct_2d", "quantizer", "huffman_encoder",
@@ -60,7 +62,7 @@ def _streamer(name, extra_params=None, env=None):
     run(name, "udp_mjpeg_streamer", [RTL / "udp_mjpeg_streamer.v"],
         "cocotb_udp_mjpeg_streamer",
         {"MEM_FILE": vstr(mem / "test_mjpeg.mem"), "IDX_FILE": vstr(mem / "test_mjpeg_idx.mem"),
-         "N_FRAMES": 5, "ROM_DEPTH": 131072, "FRAME_PERIOD_CYC": 30000, "FRAME_REPEAT": 1,
+         "N_FRAMES": 4, "ROM_DEPTH": 32768, "FRAME_PERIOD_CYC": 30000, "FRAME_REPEAT": 1,
          **(extra_params or {})}, env)
 
 
@@ -75,6 +77,16 @@ def test_udp_mjpeg_streamer_unicast():
                "SRC_IP": "32'hC0A801FE", "SRC_PORT": 6000, "DST_PORT": 6000},
               {"EXP_DST_MAC": "02aabbccddee", "EXP_DST_IP": "c0a80105",
                "EXP_SRC_IP": "c0a801fe", "EXP_PORT": "6000"})
+
+
+def test_telemetry():
+    mem = ROOT / "rtl" / "mem"
+    if not (mem / "test_mjpeg.mem").exists():
+        pytest.skip("rtl/mem/test_mjpeg.mem missing: run scripts/setup.sh")
+    run("telemetry", "telemetry_top",
+        [RTL / "telemetry.v", RTL / "udp_mjpeg_streamer.v", TESTS / "hdl" / "telemetry_top.v"],
+        "cocotb_telemetry",
+        {"MEM_FILE": vstr(mem / "test_mjpeg.mem"), "IDX_FILE": vstr(mem / "test_mjpeg_idx.mem")})
 
 
 def test_jpeg_packetizer():

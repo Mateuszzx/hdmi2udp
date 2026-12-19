@@ -43,6 +43,7 @@ module tb_hdmi_jpeg;
 
     wire [7:0] txd; wire tx_en; wire [15:0] frames_sent;
     udp_mjpeg_streamer #(.MEM_FILE("test_mjpeg.mem"), .IDX_FILE("test_mjpeg_idx.mem")) u_tx (
+        .tlm_req(1'b0), .tlm_data(512'd0), .tlm_ack(),
         .clk(clk), .rst(rst), .enable(1'b1), .alt_rate(1'b0), .live(1'b1),
         .pk_valid(pk_valid), .pk_len(pk_len), .pk_last(pk_last), .pk_pop(pk_pop),
         .pb_data(pb_data), .pb_pop(pb_pop), .txd(txd), .tx_en(tx_en), .frames_sent(frames_sent));

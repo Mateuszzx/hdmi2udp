@@ -10,10 +10,10 @@
 //
 // Uses:
 //   * simulation stimulus for timing_meter / hdmi_monitor testbenches
-//   * later: a test-pattern source for HDMI OUT when there is no input.
+//   * the DIP 5 colour-bar test pattern in hdmi2udp_top.
 //
 // Outputs are registered (1 clock after x/y). `rgb` is true RGB order
-// {R,G,B}; note dvi2rgb/rgb2dvi use {R,B,G} channel order on vid_pData.
+// {R,G,B}; note dvi2rgb (and rgb2dvi in the TB) use {R,B,G} channel order on vid_pData.
 // -----------------------------------------------------------------------------
 `default_nettype none
 module video_timing_gen #(

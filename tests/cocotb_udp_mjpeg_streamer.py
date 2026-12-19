@@ -48,6 +48,8 @@ async def start(dut, live):
     dut.pk_len.value = 0
     dut.pk_last.value = 0
     dut.pb_data.value = 0
+    dut.tlm_req.value = 0
+    dut.tlm_data.value = 0
     for _ in range(5):
         await RisingEdge(dut.clk)
     dut.rst.value = 0
