@@ -7,17 +7,18 @@ Writes
   build/test_mjpeg/frame_N.jpg  the same frames as files (reference for checks)
 Prints the parameters to use in RTL (frame count, ROM depth).
 
-Each frame: 1280x720 colour bars (same order as video_timing_gen), a large
-frame number and a white box that moves across, so a receiver visibly shows
-motion. Baseline JPEG, 4:2:0 - what a hardware MJPEG encoder would emit later.
+Each frame: colour bars (same order as video_timing_gen), a large frame
+number and a white box that moves across, so a receiver visibly shows motion.
+Baseline JPEG, 4:2:0. Default 4 frames of 640x360 at quality 50 (~31 KB): they
+must fit ETH_ROM_DEPTH = 32768 bytes (8 block RAMs) in hdmi2udp_top.
 """
 import argparse, io, os
 from PIL import Image, ImageDraw, ImageFont
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--frames", type=int, default=5)
-ap.add_argument("--width", type=int, default=1280)
-ap.add_argument("--height", type=int, default=720)
+ap.add_argument("--frames", type=int, default=4)
+ap.add_argument("--width", type=int, default=640)
+ap.add_argument("--height", type=int, default=360)
 ap.add_argument("--quality", type=int, default=50)
 args = ap.parse_args()
 
@@ -25,7 +26,7 @@ root = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
 bars = [(255, 255, 255), (255, 255, 0), (0, 255, 255), (0, 255, 0),
         (255, 0, 255), (255, 0, 0), (0, 0, 255), (0, 0, 0)]
 try:
-    font = ImageFont.truetype("DejaVuSans-Bold.ttf", 260)
+    font = ImageFont.truetype("DejaVuSans-Bold.ttf", args.height * 13 // 36)
 except OSError:
     font = ImageFont.load_default()
 
@@ -40,10 +41,11 @@ for f in range(N):
     for i, c in enumerate(bars):
         d.rectangle([i * bw, 0, (i + 1) * bw - 1, H - 1], fill=c)
     d.rectangle([0, H * 3 // 4, W - 1, H - 1], fill=(40, 40, 40))
-    x = f * (W - 160) // max(N - 1, 1)
-    d.rectangle([x, H * 3 // 4 + 20, x + 159, H - 21], fill=(255, 255, 255))
+    bx, m = W // 8, H // 36                       # moving box: 1/8 wide, margin
+    x = f * (W - bx) // max(N - 1, 1)
+    d.rectangle([x, H * 3 // 4 + m, x + bx - 1, H - 1 - m], fill=(255, 255, 255))
     d.text((W // 2, H * 3 // 8), str(f), font=font, fill=(0, 0, 0),
-           anchor="mm", stroke_width=8, stroke_fill=(255, 255, 255))
+           anchor="mm", stroke_width=max(H // 90, 2), stroke_fill=(255, 255, 255))
     buf = io.BytesIO()
     im.save(buf, "JPEG", quality=args.quality, subsampling="4:2:0", optimize=False)
     jpg = buf.getvalue()

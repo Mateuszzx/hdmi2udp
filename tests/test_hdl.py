@@ -62,7 +62,7 @@ def _streamer(name, extra_params=None, env=None):
     run(name, "udp_mjpeg_streamer", [RTL / "udp_mjpeg_streamer.v"],
         "cocotb_udp_mjpeg_streamer",
         {"MEM_FILE": vstr(mem / "test_mjpeg.mem"), "IDX_FILE": vstr(mem / "test_mjpeg_idx.mem"),
-         "N_FRAMES": 5, "ROM_DEPTH": 131072, "FRAME_PERIOD_CYC": 30000, "FRAME_REPEAT": 1,
+         "N_FRAMES": 4, "ROM_DEPTH": 32768, "FRAME_PERIOD_CYC": 30000, "FRAME_REPEAT": 1,
          **(extra_params or {})}, env)
 
 

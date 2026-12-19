@@ -156,8 +156,8 @@ DIP 1–3 (DIP 3 is the most significant bit).
 | 4 | raw mode: show values even without valid frames; on the diagnostics page it selects strict symbol counts and the encoder counters |
 | 5 | colour bars instead of the input in the live stream (needs a source for the pixel clock) |
 | 6 | diagnostics page |
-| 7 | Ethernet source: OFF = live HDMI, ON = built-in test sequence |
-| 8 | test-sequence frame rate: OFF = 60 fps, ON = 100 fps |
+| 7 | Ethernet source: OFF = live HDMI, ON = built-in test sequence (4 JPEGs of 640×360, 1 s loop) |
+| 8 | H.264 build (default): OFF = H.264, ON = MJPEG (switches at the next frame; H.264 restarts with an IDR picture). MJPEG-only builds: test-sequence rate OFF = 60 fps, ON = 100 fps |
 
 **Reset button:** resets everything and holds HPD low for 0.5 s, so the source re-reads the EDID.
 
@@ -326,6 +326,8 @@ which has one MMCM and one PLL:
 - The RTL8211E on this board has no internal TX delay, so TXC is driven from a +90° clock.
   This was verified on the board: 0° loses every frame.
 - No ARP and no UDP checksum (legal for IPv4); the IP header checksum is computed per packet.
+- Frames shorter than the Ethernet minimum (60 bytes before the FCS) are zero-padded; small
+  last H.264 chunks would otherwise be dropped by the receiving NIC as runts.
 - Live packets are sent as soon as the encoder produces data. The test ROM is paced by a
   frame timer.
 

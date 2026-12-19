@@ -8,6 +8,8 @@
 //           -> ENCODER "MJPEG": mjpegZero
 //              ENCODER "H264":  h264_path (2 x hardh264, top/bottom slice,
 //                               chunks with a small header, see h264_merge.v)
+//                               and mjpegZero on the video directly (as v1.0);
+//                               DIP 8 picks which one is sent
 //           -> jpeg_packetizer -> udp_mjpeg_streamer
 //           -> rgmii_tx -> RTL8211E (1000 Mb/s)
 // (HDMI OUT is not used: it was only a bring-up aid. Leaving rgb2dvi out frees
@@ -32,7 +34,9 @@
 //            so a source must be present)
 //   DIP 6    7-segment diagnostics page (TMDS link + MJPEG path)
 //   DIP 7    Ethernet source: OFF = live HDMI picture, ON = test ROM
-//   DIP 8    test-ROM frame rate: OFF = 60 fps, ON = 100 fps
+//   DIP 8    ENCODER "H264": OFF = H.264, ON = MJPEG (taken over at a frame
+//            start; H.264 restarts with an IDR picture)
+//            ENCODER "MJPEG": test-ROM frame rate OFF = 60 fps, ON = 100 fps
 // Reset button: resets everything and pulses HPD low for HPD_LOW_CYC, which
 //               makes the source re-read the EDID.
 //
@@ -59,12 +63,12 @@ module hdmi2udp_top #(
     // MJPEG test sequence (read with $readmemh: absolute paths in Vivado)
     parameter         ETH_MEM_FILE   = "test_mjpeg.mem",
     parameter         ETH_IDX_FILE   = "test_mjpeg_idx.mem",
-    parameter integer ETH_N_FRAMES   = 5,
-    parameter integer ETH_ROM_DEPTH  = 131072,
+    parameter integer ETH_N_FRAMES   = 4,                   // 640x360 test JPEGs (make_test_mjpeg.py)
+    parameter integer ETH_ROM_DEPTH  = 32768,               // 32 KB = 8 block RAMs
     parameter integer ETH_FRAME_CYC  = 125_000_000 / 60,    // 60 fps
-    parameter integer ETH_FRAME_REP  = 12,                  // 12 x 5 pictures = 1 s loop
-    parameter integer ETH_ALT_CYC    = 125_000_000 / 100,   // DIP 8 ON: 100 fps (test ROM)
-    parameter integer ETH_ALT_REP    = 20,                  // still a 1 s loop
+    parameter integer ETH_FRAME_REP  = 15,                  // 15 x 4 pictures = 1 s loop
+    parameter integer ETH_ALT_CYC    = 125_000_000 / 100,   // DIP 8 ON: 100 fps (test ROM; MJPEG builds)
+    parameter integer ETH_ALT_REP    = 25,                  // still a 1 s loop
     parameter integer ENC_W          = 1280,                // live JPEG frame size
     parameter integer ENC_H          = 720,                 //  (= input resolution)
     parameter integer ENC_QUALITY    = 90,                  // JPEG quality 1..100
@@ -318,8 +322,8 @@ module hdmi2udp_top #(
     end
     assign eth_rst_n = phy_rst_n;
 
-    wire        eth_100fps, eth_rom;
-    sync_bit u_sync_fps (.clk(clk125), .d(sw[7]), .q(eth_100fps));
+    wire        eth_100fps, eth_rom, dip8;
+    sync_bit u_sync_fps (.clk(clk125), .d(sw[7]), .q(dip8));
     sync_bit u_sync_src (.clk(clk125), .d(sw[6]), .q(eth_rom));
     wire        eth_live = !eth_rom;
 
@@ -341,26 +345,51 @@ module hdmi2udp_top #(
     // driven in the DDR3 section below
     localparam [0:0] FB   = USE_DDR3 && DDR_MODE == 2;
     localparam [0:0] H264 = FB && ENCODER == "H264";
+    assign eth_100fps = H264 ? 1'b0 : dip8;     // H.264 builds: DIP 8 = encoder
     wire [23:0] e_tdata;
     wire        e_tvalid, e_tready, e_tlast, e_tuser;
-    // encoder output for the packetizer: JPEG bytes, or H.264 chunks (one per
-    // datagram) driven by h264_path in the DDR3 section
-    wire [7:0]  j_tdata;
-    wire        j_tvalid, j_tlast;
+    // encoder output for the packetizer: JPEG bytes (jm_*) or H.264 chunks,
+    // one per datagram (jh_*, from h264_path in the DDR3 section)
+    wire [7:0]  j_tdata, jm_tdata, jh_tdata;
+    wire        j_tvalid, j_tlast, jm_tvalid, jm_tlast, jh_tvalid, jh_tlast;
     wire [15:0] h264_frames;            // H.264 pictures sent (clk125)
     wire        h264_ovf;               // H.264 output FIFO overflow (clk125, sticky)
-    generate if (!H264) begin : g_mjpeg
-        mjpeg_encoder #(.IMG_W(ENC_W), .IMG_H(ENC_H), .QUALITY(ENC_QUALITY), .YUYV_IN(FB)) u_enc (
-            .clk(clk125), .rst(rst_125),
-            .s_tdata(e_tdata), .s_tvalid(e_tvalid), .s_tready(e_tready),
-            .s_tlast(e_tlast), .s_tuser(e_tuser),
-            .m_tdata(j_tdata), .m_tvalid(j_tvalid), .m_tlast(j_tlast),
-            .enabled()
-        );
+    // MJPEG: from the frame buffer (MJPEG-only DDR3 build) or the video itself
+    mjpeg_encoder #(.IMG_W(ENC_W), .IMG_H(ENC_H), .QUALITY(ENC_QUALITY), .YUYV_IN(FB && !H264)) u_enc (
+        .clk(clk125), .rst(rst_125),
+        .s_tdata(e_tdata), .s_tvalid(e_tvalid), .s_tready(e_tready),
+        .s_tlast(e_tlast), .s_tuser(e_tuser),
+        .m_tdata(jm_tdata), .m_tvalid(jm_tvalid), .m_tlast(jm_tlast),
+        .enabled()
+    );
+    // ---- H.264 builds: DIP 8 picks the encoder (clk125)
+    // MJPEG input: switched at a frame start (the tuser beat decides).
+    // Packetizer input: switched only while neither encoder is inside a unit
+    // (a JPEG, an H.264 chunk), so no packet mixes the two.
+    wire want_mj = H264 && dip8;
+    reg  mj_in = 1'b0, out_mj = !H264, mid_m = 1'b0, mid_h = 1'b0;
+    wire mj_gate = (v_tvalid && v_tuser) ? want_mj : mj_in;
+    always @(posedge clk125) begin
+        if (rst_125) begin
+            mj_in <= 1'b0; out_mj <= !H264; mid_m <= 1'b0; mid_h <= 1'b0;
+        end else begin
+            if (v_tvalid && v_tuser) mj_in <= want_mj;
+            if (jm_tvalid) mid_m <= !jm_tlast;
+            if (jh_tvalid) mid_h <= !jh_tlast;
+            if (H264 && !mid_m && !mid_h && !(jm_tvalid && !jm_tlast) && !(jh_tvalid && !jh_tlast))
+                out_mj <= want_mj;
+        end
+    end
+    assign j_tdata  = out_mj ? jm_tdata  : jh_tdata;
+    assign j_tvalid = out_mj ? jm_tvalid : jh_tvalid;
+    assign j_tlast  = out_mj ? jm_tlast  : jh_tlast;
+    // H.264 runs only while selected (clk_sys; synchronised from the pin itself)
+    wire h264_en;
+    sync_bit u_sync_h264en (.clk(clk_sys), .d(!(H264 && sw[7])), .q(h264_en));
+    generate if (!H264) begin : g_no_h264
         assign h264_frames = 16'd0;
         assign h264_ovf    = 1'b0;
-    end else begin : g_no_mjpeg
-        assign e_tready = 1'b0;         // e_* unused: h264_path reads the frame buffer itself
+        assign jh_tdata = 8'd0;  assign jh_tvalid = 1'b0;  assign jh_tlast = 1'b0;
     end endgenerate
 
     wire        pk_valid, pk_last, pk_pop, pb_pop, p_ovf, pk_ovf;
@@ -405,8 +434,8 @@ module hdmi2udp_top #(
     // H.264: fps from the pictures sent; no JPEG marker checks
     reg  [15:0] h264_frames_d = 16'd0;
     always @(posedge clk125) h264_frames_d <= h264_frames;
-    enc_diag #(.CLK_HZ(125_000_000), .LEVEL_W(16), .JPEG(!H264)) u_enc_diag (
-        .clk(clk125), .rst(rst_125),
+    enc_diag #(.CLK_HZ(125_000_000), .LEVEL_W(16)) u_enc_diag (
+        .clk(clk125), .rst(rst_125), .jpeg(out_mj),
         .enc_data(j_tdata), .enc_valid(j_tvalid),
         .pkt_data(pb_data), .pkt_pop(pb_pop), .pkt_level(pkt_level),
         .v_ovf_async(v_ovf), .p_ovf(p_ovf), .frame_tick(h264_frames != h264_frames_d),
@@ -476,9 +505,12 @@ module hdmi2udp_top #(
         if (DDR_MODE == 2) begin : g_fb
             wire [15:0] yuyv;
             wire        yuyv_valid, yuyv_last, yuyv_user;
+            // H.264 builds: the video also feeds MJPEG, which may hold it
+            // (v_tready); the CSC itself is always ready
+            wire csc_ready;
             rgb_to_yuyv u_fb_csc (
                 .clk(clk125), .rst(rst_125),
-                .s_tdata(v_tdata), .s_tvalid(v_tvalid), .s_tready(v_tready),
+                .s_tdata(v_tdata), .s_tvalid(H264 ? v_tvalid && v_tready : v_tvalid), .s_tready(csc_ready),
                 .s_tlast(v_tlast), .s_tuser(v_tuser),
                 .m_tdata(yuyv), .m_tvalid(yuyv_valid), .m_tready(1'b1),
                 .m_tlast(yuyv_last), .m_tuser(yuyv_user)
@@ -523,7 +555,8 @@ module hdmi2udp_top #(
                     .done_buf(done_buf), .done_toggle(done_toggle), .rd_buf(rd_buf),
                     .q_addr(q_addr), .q_valid(q_valid), .r_data(r_data), .r_valid(r_valid), .r_pop(r_pop),
                     .rw_data(rw_data), .rw_valid(rw_valid), .rw_full(rw_full),
-                    .m_tdata(j_tdata), .m_tvalid(j_tvalid), .m_tlast(j_tlast),
+                    .enable(h264_en),
+                    .m_tdata(jh_tdata), .m_tvalid(jh_tvalid), .m_tlast(jh_tlast),
                     .frames_enc(), .frames_p(h264_p_sys), .skips(), .ref_overflow(),
                     .frames_out(h264_frames), .out_overflow(h264_ovf)
                 );
@@ -532,9 +565,12 @@ module hdmi2udp_top #(
                     .src_clk(clk_sys), .src_rst(rst_sys), .src_data(h264_p_sys),
                     .dst_clk(clk125), .dst_rst(rst_125), .dst_data(fb_frames_p), .dst_valid()
                 );
-                assign e_tdata = 24'd0;  assign e_tvalid = 1'b0;
-                assign e_tlast = 1'b0;   assign e_tuser  = 1'b0;
+                // MJPEG straight from the video, while selected
+                assign e_tdata = v_tdata;  assign e_tvalid = v_tvalid && mj_gate;
+                assign e_tlast = v_tlast;  assign e_tuser  = v_tuser;
+                assign v_tready = mj_gate ? e_tready : 1'b1;
             end else begin : g_raster
+                assign v_tready = csc_ready;
                 assign rw_data = 152'd0;  assign rw_valid = 1'b0;
                 assign fb_frames_p = 16'd0;
                 fb_reader #(.IMG_W(ENC_W), .IMG_H(ENC_H)) u_rd (

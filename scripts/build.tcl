@@ -115,9 +115,14 @@ report_utilization -file [file join $out utilization_synth.rpt]
 if {$stage eq "synth"} { puts "Stopped after synthesis."; return }
 
 opt_design
-place_design
-phys_opt_design
-route_design
+# timing-driven settings: with both encoders (H.264 + MJPEG) the device is
+# ~65 % full and mjpegZero's 125 MHz Huffman path is mostly routing delay
+place_design -directive ExtraTimingOpt
+phys_opt_design -directive AggressiveExplore
+route_design -directive Explore
+if {[get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]] < 0} {
+    phys_opt_design -directive AggressiveExplore      ;# post-route, only if needed
+}
 write_checkpoint -force [file join $out post_route.dcp]
 report_timing_summary -max_paths 20 -file [file join $out timing_summary.rpt]
 report_cdc -details -file [file join $out cdc.rpt]

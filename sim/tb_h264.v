@@ -62,7 +62,7 @@ module tb_h264;
         .clk2(clk2), .rst2(rst), .clk(clk), .rst1(rst), .clk125(clk125), .rst125(rst),
         .done_buf(done_buf), .done_toggle(done_toggle), .rd_buf(rd_buf),
         .q_addr(q_addr), .q_valid(q_valid), .r_data(r_data), .r_valid(r_valid), .r_pop(r_pop),
-        .rw_data(rw_data), .rw_valid(rw_valid), .rw_full(rw_full),
+        .rw_data(rw_data), .rw_valid(rw_valid), .rw_full(rw_full), .enable(1'b1),
         .m_tdata(m_tdata), .m_tvalid(m_tvalid), .m_tlast(m_tlast),
         .frames_enc(frames_enc), .frames_p(frames_p), .skips(skips), .ref_overflow(ref_ovf),
         .frames_out(frames_out), .out_overflow(out_ovf)

@@ -63,6 +63,7 @@ module h264_feed #(
     output reg          ref_start = 1'b0, // frame start (1 cycle after start): rec_buf valid
     output reg  [2:0]   rec_buf = 3'd0,   // buffer the reconstruction goes to
     input  wire         ref_busy,
+    input  wire         enable,           // start new frames (else idle; then an IDR)
     // status
     output reg  [15:0]  frames = 16'd0,   // pictures encoded (wraps)
     output reg  [15:0]  pframes = 16'd0,  // ... of them P pictures
@@ -124,7 +125,9 @@ module h264_feed #(
                 frames <= frames + 1'b1;
                 if (p_cur) pframes <= pframes + 1'b1;
             end
-            if (!busy && !ref_busy && done_toggle != seen && done_buf != 2'd3) begin
+            if (!enable)
+                ref_ok <= 1'b0;                                    // restart with an IDR
+            else if (!busy && !ref_busy && done_toggle != seen && done_buf != 2'd3) begin
                 seen      <= done_toggle;
                 rd_buf    <= done_buf;
                 start     <= 1'b1;

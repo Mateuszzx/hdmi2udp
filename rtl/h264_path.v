@@ -47,6 +47,8 @@ module h264_path #(
     input  wire [127:0] r_data,
     input  wire         r_valid,
     output wire         r_pop,
+    input  wire         enable,          // clk2: start new pictures (else idle;
+                                         //   the next one after a pause is an IDR)
     // framebuf reference writes (clk2)
     output wire [151:0] rw_data,
     output wire         rw_valid,
@@ -81,7 +83,7 @@ module h264_path #(
         .y_data(y_data), .y_ref(y_ref), .y_strobe(y_strobe), .y_ready(y_ready),
         .c_data(c_data), .c_ref(c_ref), .c_strobe(c_strobe), .c_ready(c_ready),
         .xdone(xdone), .align(align), .tdone(tdone), .pslice(pslice),
-        .ref_start(ref_start), .rec_buf(rec_buf), .ref_busy(ref_busy),
+        .ref_start(ref_start), .rec_buf(rec_buf), .ref_busy(ref_busy), .enable(enable),
         .frames(frames_enc), .pframes(frames_p), .busy()
     );
     assign ref_busy     = |w_busy;

@@ -13,7 +13,7 @@
 `timescale 1ns/1ps
 `default_nettype none
 module tb_udp_mjpeg;
-    localparam integer N_FRAMES = 5, ROM_DEPTH = 131072, MAXP = 1400, REP = 2;
+    localparam integer N_FRAMES = 4, ROM_DEPTH = 32768, MAXP = 1400, REP = 2;
     localparam integer PER = 30_000, ALT_PER = 50_000;   // > one frame's wire time (~23k)
     localparam [47:0] SRC_MAC = 48'h02_00_00_00_00_01, DST_MAC = 48'hFF_FF_FF_FF_FF_FF;
     localparam [31:0] SRC_IP = 32'hC0A80180, DST_IP = 32'hFFFFFFFF;

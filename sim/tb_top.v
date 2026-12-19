@@ -185,7 +185,7 @@ module tb_top;
         $display("   %0d aligned symbol slots, %0d with an invalid symbol", sym_seen, sym_bad);
         expect_true(sym_seen > 1000 && sym_bad == 0, "0 invalid TMDS symbols (all channels)");
         $display("   live MJPEG: %0d JPEG frames sent over Ethernet, encoder enabled=%b, overflow v=%b p=%b",
-                 u_top.u_streamer.frames_sent, u_top.g_mjpeg.u_enc.enabled, u_top.v_ovf, u_top.p_ovf);
+                 u_top.u_streamer.frames_sent, u_top.u_enc.enabled, u_top.v_ovf, u_top.p_ovf);
         expect_true(u_top.u_streamer.frames_sent >= 1 && !u_top.v_ovf && !u_top.p_ovf,
                     "live JPEG frames sent, no overflow");
         // telemetry record, byte n < 64 = tlm_rec[511-8n -: 8] (rtl/telemetry.v)
