@@ -16,8 +16,9 @@
 # ip/mjpegZero       JPEG encoder (Apache-2.0 + Commons Clause:
 #                    NON-COMMERCIAL use only without the author's permission)
 # ip/bscan_spi       JTAG-to-SPI proxy bitstream (quartiq), for flashing over USB
-# ip/hardh264        H.264 intra encoder in VHDL (Zexia/Andy Henson, BSD), for
-#                    scripts/h264_eval.py and scripts/h264_synth.tcl
+# ip/hardh264        H.264 intra encoder in VHDL (Zexia/Andy Henson, BSD); the
+#                    design uses its transform/CAVLC modules plus our patched
+#                    copies in rtl/vendor/hardh264/
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"

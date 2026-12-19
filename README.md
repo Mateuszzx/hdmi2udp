@@ -1,17 +1,20 @@
-# hdmi2udp — HDMI → MJPEG → UDP on a Numato Mimas A7
+# hdmi2udp — HDMI → H.264 / MJPEG → UDP on a Numato Mimas A7
 
-Captures 1280×720p60 HDMI on a Numato Mimas A7 (Artix-7 `xc7a50tfgg484-1`, RTL8211E PHY),
-JPEG-encodes every frame in the FPGA and streams it over
-gigabit Ethernet as UDP to a PC: 720p at 60 fps, roughly 25–100 Mbit/s depending on the content.
+Captures 1280×720p60 HDMI on a Numato Mimas A7 (Artix-7 `xc7a50tfgg484-1`, RTL8211E PHY,
+256 MB DDR3), encodes every frame in the FPGA and streams it over gigabit Ethernet as UDP to a
+PC, at 720p and 60 fps. DIP 8 selects the encoder:
+- **H.264** (Baseline, I + P pictures): two hardh264 encoders, each coding one half of the
+  picture, with a frame buffer and reference pictures in DDR3. About 0.3 Mbit/s for a still
+  picture and up to about 40 Mbit/s for busy moving content (QP 22).
+- **MJPEG** (quality 90, 4:2:2): mjpegZero, roughly 25–100 Mbit/s depending on the content.
 
 ```
-HDMI IN ─ dvi2rgb ─[DIP 5: colour bars]─ video_to_axis ─ rgb_to_yuyv ─ mjpegZero (Q90, 4:2:2)
-        ─ jpeg_packetizer ─ udp_mjpeg_streamer ─ rgmii_tx ─ RTL8211E ─ PC
+HDMI IN ─ dvi2rgb ─[DIP 5: colour bars]─ video_to_axis ─┬─ rgb_to_yuyv ─ framebuf (DDR3) ─ h264_path ─┐
+                                                         └─ mjpegZero ─────────────────────────────────┤
+                                     [DIP 8] ─ jpeg_packetizer ─ udp_mjpeg_streamer ─ rgmii_tx ─ PC ◄──┘
 ```
 
 The HDMI OUT connector is not used (it was only a bring-up aid).
-
-The original plan and board bring-up notes are in `Mimas_A7_getting_started_HDMI_capture.md`.
 
 ## Quick start
 
@@ -25,7 +28,7 @@ Requirements:
 ```bash
 scripts/setup.sh                                   # once: fetch ip/, uv sync, rtl/mem/, .env
 mkdir -p build && cd build && ~/Xilinx/2026.2/Vivado/bin/vivado -mode batch -nojournal -log build.log \
-    -source ../scripts/build.tcl                   # -> build/hdmi2udp_top.bit (~15 min)
+    -source ../scripts/build.tcl                   # -> build/hdmi2udp_top.bit (~30 min)
 ```
 The build prints `BUILD DONE WNS=… WHS=…`. If timing fails it prints `BUILD FAILED: TIMING`
 and writes `hdmi2udp_top_TIMING_FAILED.bit` instead, so `hdmi2udp_top.bit` is always a
@@ -101,19 +104,28 @@ sudo ufw allow in on enp8s0 to any port 5010 proto udp   # telemetry
 
 ### Receive
 ```bash
-uv run scripts/mjpeg_udp_rx.py              # window + stats once per second
+uv run scripts/mjpeg_udp_rx.py              # window + stats once per second (H.264 or MJPEG)
 uv run scripts/mjpeg_udp_rx.py --size 960x540   # initial window size
 uv run scripts/mjpeg_udp_rx.py --no-show    # stats only
-uv run scripts/mjpeg_udp_rx.py --save dir   # also write every frame as .jpg
-ffplay -f mjpeg -framerate 60 -fflags nobuffer -flags low_delay udp://0.0.0.0:5000
+uv run scripts/mjpeg_udp_rx.py --save dir   # also write every frame (.jpg / .264 access unit)
+ffplay -f mjpeg -framerate 60 -fflags nobuffer -flags low_delay udp://0.0.0.0:5000   # MJPEG only
 ```
-The window can take any size, so a tiling window manager can place it freely; the picture
-keeps its 16:9 shape with black borders. `f` toggles fullscreen, `q` or `Esc` quits. When the
-window is at most half the picture size, frames are decoded at half resolution, which saves
-CPU. Receiving runs in its own thread, so a slow window only skips frames (`shown` < `fps`).
-In the stats line, `broken` counts discarded frames (end marker never arrived, packets lost
-inside, or not decodable) and `dropped` counts packets lost in the PC's socket buffer (0 unless
-the PC is too slow).
+The viewer recognises the format per packet, so DIP 8 can be switched while it runs. The
+window can take any size, so a tiling window manager can place it freely; the picture keeps its
+16:9 shape with black borders. `f` toggles fullscreen, `q` or `Esc` quits.
+- **MJPEG:** when the window is at most half the picture size, frames are decoded at half
+  resolution, which saves CPU.
+- **H.264:** every picture is decoded, in order, in a decoder thread (PyAV): a P picture needs
+  all pictures back to the last IDR. The viewer starts at the first IDR, and after a lost or
+  undecodable picture it skips to the next one (`skipped until IDR`; the FPGA sends an IDR
+  every second).
+
+Receiving runs in its own thread, so a slow window only skips frames (`shown` < `fps`). In the
+stats line:
+- `broken (incomplete, undecodable)` counts discarded frames: data missing, or the frame does
+  not decode;
+- `dropped` counts packets lost in the PC's socket buffer (0 unless the PC is too slow);
+- `decode backlog` appears if H.264 decoding falls behind.
 
 Several receivers can share the video port only while the FPGA broadcasts. With unicast, one
 program receives everything; the others get nothing.
@@ -124,7 +136,8 @@ The FPGA also sends an 80-byte status record (version 2) twice a second to
 - input timing, pixel clock and HDMI bit errors per channel;
 - encoder frame rate, broken-frame and overflow counters;
 - FPGA die temperature, uptime and DIP switches;
-- DDR3: calibration, memory-test passes, read-back errors and test speed.
+- DDR3: calibration, and frame buffer counters (frames written / read, P pictures among
+  them, words lost); with `DDR_MODE = 1` memory-test passes, errors and speed instead.
 
 `telemetry.py` also reads the 64-byte version-1 records of older bitstreams.
 
@@ -135,8 +148,8 @@ uv run scripts/telemetry.py --json >> log.jsonl
 uv run --group app streamlit run scripts/dashboard.py   # browser dashboard
 ```
 The dashboard shows the live picture next to the status, charts of the last 1–15 minutes
-(bit rate, HDMI bit errors per channel, JPEG frame rate, temperature), all readings, and a CSV
-download. It is only reachable from this PC (`.streamlit/config.toml`).
+(bit rate, HDMI bit errors per channel, frame rate, temperature), all readings, and a CSV
+download. H.264 pictures are decoded and shown as JPEG, at most 15 per second. It is only reachable from this PC (`.streamlit/config.toml`).
 - Only one program can own a port. Switch the dashboard's *Video* off to run
   `mjpeg_udp_rx.py` at the same time.
 - Stop `telemetry.py` while the dashboard runs.
@@ -157,7 +170,7 @@ DIP 1–3 (DIP 3 is the most significant bit).
 | 5 | colour bars instead of the input in the live stream (needs a source for the pixel clock) |
 | 6 | diagnostics page |
 | 7 | Ethernet source: OFF = live HDMI, ON = built-in test sequence (4 JPEGs of 640×360, 1 s loop) |
-| 8 | H.264 build (default): OFF = H.264, ON = MJPEG (switches at the next frame; H.264 restarts with an IDR picture). MJPEG-only builds: test-sequence rate OFF = 60 fps, ON = 100 fps |
+| 8 | OFF = H.264, ON = MJPEG (switches at the next frame; H.264 restarts with an IDR picture). Builds without the frame buffer (`USE_DDR3 = 0`): test-sequence rate OFF = 60 fps, ON = 100 fps |
 
 **Reset button:** resets everything and holds HPD low for 0.5 s, so the source re-reads the EDID.
 
@@ -209,11 +222,13 @@ with `ALL PASSED` or `SOME TESTS FAILED`.
 |---|---|
 | `tb_bin2bcd` | binary → BCD, exhaustive |
 | `tb_ddr3_memtest` | DDR3 memory test against a MIG native-port model (random stalls, read latency): clean passes, handshakes, an injected stuck bit is caught |
+| `tb_framebuf` | frame buffer: writer, FIFOs and DDR port against the MIG model, read back with `sim/fb_reader.v`: exact Y, 4:2:0 chroma averages, a cut frame never appears, frames skipped while the reader is held |
+| `tb_h264` | H.264 path with a DDR3 model: an IDR picture, then P pictures (a local change, a shifted picture, repeats). `h264_check.py` decodes the stream with ffmpeg: every picture must equal the encoder's own reconstruction **bit for bit** (no drift), PSNR ≥ 34 dB. `H264_WIDE=1`: 1280-wide pictures and the 720p60 time budget per macroblock; `H264_DENSE=1`: a noisy worst-case P picture |
 | `tb_cdc_bus_handshake` | multi-bit clock-domain crossing |
 | `tb_timing_meter` | timing measurement, both sync polarities, glitch rejection |
 | `tb_tmds_link_diag` | TMDS symbol checker vs. a reference DVI encoder, error injection per channel |
 | `tb_hdmi_monitor` | every 7-segment setting on both pages |
-| `tb_udp_mjpeg` | every Ethernet/IP/UDP field + FCS, ROM payload, both frame rates; writes a `.pcap` |
+| `tb_udp_mjpeg` | every Ethernet/IP/UDP field + FCS, ROM payload, both frame rates, short live packets padded to the 60-byte minimum; writes a `.pcap` |
 | `tb_enc_diag` | JPEG marker checkers, fps, peak level |
 | `tb_rgb_to_yuyv` | bit-identical to mjpegZero's own converter (200k random pixels, backpressure) |
 | `tb_hdmi_jpeg` | video → encoder → packetizer → UDP; the JPEGs are decoded and the colour bars checked |
@@ -250,8 +265,12 @@ Xilinx primitives that Icarus cannot simulate.
 
 ### Offline check of a simulated stream
 
+```bash
+uv run scripts/mjpeg_udp_rx.py --pcap sim_build/tb_udp_mjpeg/udp_mjpeg.pcap --ref build/test_mjpeg --repeat 2
+```
 
-`uv run scripts/mjpeg_udp_rx.py --pcap sim_build/tb_udp_mjpeg/udp_mjpeg.pcap --ref build/test_mjpeg --repeat 2`.
+The receiver's H.264 handling has its own tests (`tests/test_h264_rx.py`), with a short
+stream from `tb_h264` as test data (`tests/data/`).
 
 ## Repository layout
 
@@ -265,7 +284,12 @@ rtl/
   video_timing_gen.v    CEA 720p raster + colour bars (DIP 5 pattern, TB stimulus)
   video_to_axis.v       DE-framed video -> AXI-Stream frames, async FIFO to 125 MHz
   rgb_to_yuyv.v         pipelined RGB -> YUYV (bit-identical to mjpegZero's, meets 125 MHz)
-  mjpeg_encoder.v       mjpegZero wrapper (lite mode, YUYV input, AXI-Lite enable)
+  mjpeg_encoder.v       mjpegZero wrapper (RGB in via rgb_to_yuyv, lite mode, AXI-Lite enable)
+  framebuf.v            DDR3 frame buffer: fb_writer.v (YUYV -> 4:2:0 frames, 3 buffers),
+                        async FIFOs, ddr_port.v (MIG native port, two write streams)
+  h264_path.v           H.264: h264_feed.v (I/P decision, DDR3 reads per 2 macroblocks),
+                        2 x h264_mbseq.v + hardh264 core, h264_refwr.v (reference pictures
+                        back to DDR3), h264_out.v (start codes, SPS/PPS), h264_merge.v (chunks)
   jpeg_packetizer.v     JPEG bytes -> 32 KB FIFO + packet descriptors (<= 1400 B)
   udp_mjpeg_streamer.v  Ethernet/IPv4/UDP framing + CRC32; live packets or test ROM
   rgmii_tx.v            GMII -> RGMII DDR outputs, forwarded TXC
@@ -278,11 +302,13 @@ rtl/
   seven_seg_mux.v, bin2bcd.v, heartbeat.v
   vendor/               patched Digilent dvi2rgb / TMDS_Decoder / TMDS_Clocking
                         (debug outputs, selectable MMCM bandwidth; changes marked HDMI2UDP PATCH)
+  vendor/hardh264/      hardh264 patched copies (inter prediction, P buffer, dead zone, slice
+                        header, top level) + h264_pmbhead.vhd (P slice / macroblock headers)
   mem/                  test-ROM images (generated, git-ignored)
-sim/                    xsim testbenches (above)
-  h264/tb_h264_eval.vhd hardh264 720p evaluation testbench (copy of its h264topsim.vhd)
+sim/                    xsim testbenches (above); fb_reader.v (raster reader for tb_framebuf)
 tests/                  cocotb tests: test_hdl.py (pytest runner), cocotb_*.py, models.py,
-                        hdl/jpeg_chain_top.v (encoder-chain wrapper)
+                        hdl/jpeg_chain_top.v (encoder-chain wrapper); receiver / telemetry
+                        parser tests, data/ (a short H.264 test stream)
 constraints/mimas_a7_m1.xdc
 scripts/
   setup.sh              fetch ip/ (pinned commits), uv sync, generate rtl/mem/, create .env
@@ -300,14 +326,15 @@ scripts/
   dashboard.py          Streamlit dashboard: picture, status, history charts
   make_test_mjpeg.py    generates the test-ROM JPEG sequence
   check_jpeg_pcap.py    decodes JPEGs from a simulation pcap and checks the colour bars
-  h264_eval.py          hardh264 vs JPEG at 720p in xsim: size, PSNR, cycles; ffmpeg-decoded
-  h264_synth.tcl        hardh264 out-of-context synthesis: size and Fmax on the xc7a50t
+  h264_check.py         tb_h264 stimulus + stream check; `prefix W H` prints the SPS/PPS
+                        constant for h264_path
 pyproject.toml, uv.lock Python tools' and test dependencies (uv)
 .env.example            network settings template (copied to the git-ignored .env)
 LICENSE                 Apache-2.0 (own code; third-party licences: see "Licence")
 ip/                     third-party, not in git (scripts/setup.sh):
   vivado-library/       Digilent dvi2rgb (design) + rgb2dvi (tb_top source)
   mjpegZero/            JPEG encoder
+  hardh264/             H.264 encoder (transform, CAVLC, byte packer used as they are)
   bscan_spi/            JTAG-to-SPI proxy for flashing over USB
 ```
 
@@ -316,10 +343,11 @@ ip/                     third-party, not in git (scripts/setup.sh):
 **Clocking.** The board clock (H4) and the HDMI RX clock (K4) share clock region X1Y1,
 which has one MMCM and one PLL:
 - `dvi2rgb` takes the X1Y1 MMCM (bandwidth `HIGH`, which tracks source jitter better);
-- `clk_gen`'s MMCM is fed through a BUFG so it can sit in another region; Vivado
-  currently places it in X1Y0.
-- X1Y0 is the clock region of the DDR3 bank (34). A DDR3 MIG needs its MMCM and PLL, so
-  `clk_gen` must then be LOCed to another region (X0Y0, X0Y1 or X0Y2 are free).
+- the DDR3 controller (MIG) takes the MMCM and PLL of X1Y0, the clock region of the DDR3
+  bank (34);
+- `clk_gen`'s MMCM is fed through a BUFG and placed in X0Y1 (XDC). It makes 200 MHz (IDELAY
+  and MIG reference), 100 MHz (system, and the H.264 encoders' CLK2), 50 MHz (their CLK,
+  edge-aligned with the 100 MHz), and 125 MHz + 125 MHz/+90° (Ethernet, MJPEG).
 
 **Ethernet.**
 - Transmit only, 1000 Mb/s RGMII.
@@ -336,12 +364,51 @@ which has one MMCM and one PLL:
 The encoder therefore keeps up at 720p60 with about 8 % margin, but needs a 125 MHz clock
 or faster.
 
-**Timing.** The design meets timing at 125 MHz with a small margin (setup slack about
-+0.3 ns). The 125 MHz ↔ 100 MHz diagnostics crossing has an explicit `set_max_delay
--datapath_only` constraint in the XDC.
+**H.264 encoder** (`rtl/h264_*.v`, `rtl/vendor/hardh264/`).
+- **Two encoders**, one per slice: macroblock rows 0–21 and 22–44 (`H264_SPLIT`). Each needs
+  about 425 CLK (50 MHz) per macroblock, so the bigger slice takes about 15.6 ms of the
+  16.7 ms frame time. Very dense moving content can go slightly over; the encoder then
+  skips an input frame now and then.
+- **Frame buffer:** the video is converted to 4:2:0 and written into three rotating
+  buffers in DDR3; the encoders read the newest complete frame in blocks of two
+  macroblocks. The MIG uses `ROW_BANK_COLUMN` addressing, so consecutive picture lines lie
+  in different banks: with bank-first addressing every access was a row miss and P pictures
+  only reached about 20 fps.
+- **P pictures** (`H264_GOP = 60`: one IDR picture per second, then P). Each macroblock is
+  predicted from the same place in the previous reconstructed picture (zero motion, one
+  16×16 partition). Macroblocks whose coefficients are all zero become P_Skip, so a still
+  picture costs almost nothing. P slices use a wider dead zone (1.0 step) in the quantiser, so
+  a static picture settles to P_Skip within a few frames.
+- **Reference pictures:** each encoder writes its reconstruction back to DDR3 (`h264_refwr`);
+  two reference buffers alternate. The deblocking filter is off in every slice (PPS
+  `68 ce 3c 80`, `disable_deblocking_filter_idc = 1`), because the reconstruction is not
+  deblocked. So the decoder's picture equals the encoder's bit for bit, and P pictures cannot
+  drift.
+- **hardh264 changes:** inter mode in the luma and chroma predictors, P-skip detection in the
+  coefficient buffer, P slice and macroblock headers (`h264_pmbhead.vhd`, merged in front of
+  each macroblock's CAVLC output), `first_mb_in_slice` for the second slice. The byte
+  packer runs on the 100 MHz clock: at 4 bits per 50 MHz clock it limited dense pictures.
+- **Stream format:** each slice is cut into UDP chunks (`'H' '4'`, slice, picture number,
+  chunk number, ≤ 1384 bytes, last-chunk flag; `h264_merge.v`). The top slice carries the SPS
+  and PPS, so every picture starts a decodable access unit.
+- **Parameters** in `hdmi2udp_top.v`: `H264_QP = 22` (keep it below 30: hardh264 codes chroma
+  with the luma QP), `H264_SPLIT`, `H264_GOP`. For another picture size,
+  `scripts/h264_check.py prefix W H` prints the SPS/PPS constant.
+- **Possible next steps:** motion search (moving content is coded as zero-motion P and can
+  cost more than an I picture), a real coded-block pattern (it is always 47 now), intra
+  macroblocks in P slices.
 
-**Resources** (`xc7a50t`): about 3.9k LUTs (12 %), 5.5k FFs, 50.5 of 75 BRAM tiles,
-20 of 120 DSPs.
+**Encoder switch** (DIP 8): mjpegZero gets the video directly and H.264 reads the frame
+buffer. MJPEG's input switches at a frame start, and the packetizer's input only between two
+JPEGs or H.264 chunks. While MJPEG is selected, H.264 stops, and it restarts with an IDR picture.
+
+**Timing.** The design meets timing (setup slack about +0.1 ns, hold +0.02 ns) with the
+timing-driven implementation settings in `build.tcl`. The tightest paths are mjpegZero's
+Huffman stage at 125 MHz and hardh264's intra predictor at 100 MHz. The clock-domain
+crossings have `set_max_delay -datapath_only` constraints in the XDC.
+
+**Resources** (`xc7a50t`): about 21.1k LUTs (65 %), 19.9k FFs, 55.5 of 75 BRAM tiles,
+32 of 120 DSPs.
 
 ## Credits
 
@@ -358,6 +425,13 @@ This project builds on the work of others:
   each change is marked `HDMI2UDP PATCH`.
 - **Numato Lab** provides the Mimas A7 board, schematic and reference constraints. Pin
   assignments in `constraints/mimas_a7_m1.xdc` follow Numato's `MimasA7.xdc`.
+- **hardh264** by **Andy Henson, Zexia Access Ltd** (BSD licence; fetched from the
+  bcattle/hardh264 mirror) provides the H.264 encoder core. Its transform, quantisation,
+  CAVLC and byte-packing modules are used unmodified from `ip/hardh264/src/`. The files in
+  `rtl/vendor/hardh264/` are modified copies (each says what changed), plus
+  `h264_pmbhead.vhd`, which is new.
+- **Numato Lab**'s Mimas A7 board files provide the DDR3 pin-out and timing in
+  `rtl/ddr3/ddr3_mig.prj`.
 - **jpeg_open** by lulinchen (https://github.com/lulinchen/jpeg_open) was evaluated as an
   alternative encoder but not used: no code from it is included.
 
@@ -365,6 +439,9 @@ This project builds on the work of others:
 
 - **Input resolution:** only 1280×720 is encoded (`ENC_W`/`ENC_H`). Other resolutions are
   still measured and reported.
+- **Power:** the DDR3 needs the DC jack; on USB power alone the board browns out.
+- **H.264:** Baseline profile, fixed QP, zero-motion P pictures only (see the design notes).
+  H.264 is covered by patents; check the licensing terms that apply to your use.
 - **The EDID** (`dgl_720p_cea.data`, from Digilent) advertises a DVI sink with 720p
   preferred, so sources send plain RGB without HDMI data islands.
 - **Commercial use** needs mjpegZero's licensor's permission (see *Licence*).
@@ -382,6 +459,7 @@ hdmi2udp's own code is licensed under the **Apache License, Version 2.0**; see
 |---|---|---|
 | `rtl/vendor/dvi2rgb.vhd`, `rtl/vendor/TMDS_Decoder.vhd`, `rtl/vendor/TMDS_Clocking.vhd` | Modified copies of Digilent vivado-library `ip/dvi2rgb/src/` | BSD 3-clause, (c) 2014–2015 Digilent Incorporated. The full text is kept in each file's header. |
 | `rtl/rgb_to_yuyv.v` | Derived from mjpegZero `rtl/rgb_to_ycbcr.v` | Apache-2.0 **with the Commons Clause License Condition v1.0**, (c) 2026 Leonardo Capossio — bard0 design. Notice in the file header. |
+| `rtl/vendor/hardh264/*.vhd` (except `h264_pmbhead.vhd`) | Modified copies of hardh264 `src/` | BSD-style, (c) 2008 Zexia Access Ltd. The full text is kept in each file's header. |
 
 ### Third-party code fetched by `scripts/setup.sh` (not in this repository)
 
@@ -389,12 +467,14 @@ hdmi2udp's own code is licensed under the **Apache License, Version 2.0**; see
 |---|---|---|
 | `ip/vivado-library/` | Digilent vivado-library: `dvi2rgb`, `rgb2dvi`, the EDID | Repository MIT; the dvi2rgb/rgb2dvi source files carry BSD 3-clause headers |
 | `ip/mjpegZero/` | mjpegZero by Leonardo Capossio — bard0 design | Apache-2.0 with the Commons Clause v1.0 |
+| `ip/hardh264/` | hardh264 by Andy Henson, Zexia Access Ltd | BSD-style |
 | `ip/bscan_spi/` | JTAG-to-SPI proxy bitstream, https://github.com/quartiq/bscan_spi_bitstreams (QUARTIQ GmbH) | MIT |
 
 Python packages installed by `uv sync` (see `uv.lock`):
 - numpy: BSD 3-clause;
 - opencv-python: Apache-2.0 for OpenCV, MIT for the packaging;
-- Pillow: MIT-CMU.
+- Pillow: MIT-CMU;
+- PyAV (H.264 decoding in the receiver): BSD 3-clause; its wheels bundle FFmpeg (LGPL).
 
 ### mjpegZero: Commons Clause notice
 

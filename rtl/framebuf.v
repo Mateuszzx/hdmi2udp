@@ -2,8 +2,8 @@
 // framebuf: triple-buffered 4:2:0 frame store in DDR3 (layout: fb_writer.v).
 //   YUYV in (clk, no backpressure) -> fb_writer -> async FIFO -> ddr_port (ui_clk)
 //   read side (rclk): word addresses in -> ddr_port -> data back in order.
-// The reader itself sits outside, on the rclk side: fb_reader (raster YUYV,
-// MJPEG) or h264_feed (macroblocks, H.264). It must keep at most 448 words
+// The reader itself sits outside, on the rclk side: h264_feed (macroblocks,
+// H.264; in tb_framebuf the raster sim/fb_reader.v). It must keep at most 448 words
 // in flight (requested, data not yet popped): the FIFOs are 512 deep and the
 // data FIFO is never checked for space.
 // Frame bookkeeping crosses with cdc_bus_handshake (u_cdc_fb*): the newest

@@ -31,7 +31,7 @@ RTL=(
   "$ROOT/rtl/tmds_link_diag.v" "$ROOT/rtl/hdmi_monitor.v"
   "$ROOT/rtl/udp_mjpeg_streamer.v" "$ROOT/rtl/rgmii_tx.v" "$ROOT/rtl/telemetry.v" "$ROOT/rtl/die_temp.v"
   "$ROOT/rtl/async_fifo.v" "$ROOT/rtl/sync_fifo.v" "$ROOT/rtl/video_to_axis.v"
-  "$ROOT/rtl/jpeg_packetizer.v" "$ROOT/rtl/ddr3_memtest.v" "$ROOT/rtl/fb_writer.v" "$ROOT/rtl/fb_reader.v"
+  "$ROOT/rtl/jpeg_packetizer.v" "$ROOT/rtl/ddr3_memtest.v" "$ROOT/rtl/fb_writer.v" "$ROOT/sim/fb_reader.v"
   "$ROOT/rtl/ddr_port.v" "$ROOT/rtl/framebuf.v" "$ROOT/rtl/enc_diag.v"
   "$ROOT/rtl/h264_mbseq.v" "$ROOT/rtl/h264_refwr.v" "$ROOT/rtl/h264_feed.v" "$ROOT/rtl/h264_out.v" "$ROOT/rtl/h264_merge.v"
   "$ROOT/rtl/h264_path.v" "$ROOT/rtl/mjpeg_encoder.v" "$ROOT/rtl/rgb_to_yuyv.v"

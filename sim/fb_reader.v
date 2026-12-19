@@ -1,5 +1,6 @@
 // -----------------------------------------------------------------------------
-// fb_reader: reads complete frames (layout: see fb_writer.v) back from DDR3
+// fb_reader (testbench component, used by tb_framebuf; not in the FPGA build -
+// there h264_feed reads the frame buffer): reads complete frames (layout: see fb_writer.v) back from DDR3
 // and outputs them as a raster YUYV 4:2:2 stream ({C, Y}, Cb on even pixels,
 // Cr on odd), tuser on the first pixel, tlast at each line end. 4:2:0 chroma
 // is repeated on both lines of a pair.

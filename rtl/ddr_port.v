@@ -1,9 +1,9 @@
 // -----------------------------------------------------------------------------
 // ddr_port: connects the frame buffer FIFOs to the MIG native port (ui_clk).
 //   writes: {word_addr[23:0], data[127:0]} from an async FIFO (fb_writer)
-//   reads:  word addresses from an async FIFO (fb_reader); the data goes back,
+//   reads:  word addresses from an async FIFO (h264_feed); the data goes back,
 //           in request order, into another async FIFO. That FIFO is never
-//           checked for space: fb_reader limits the words in flight.
+//           checked for space: the reader limits the words in flight.
 // One word = one BL8 burst = 16 bytes; app_addr = word_addr * 8.
 //
 // MIG rule: write data (app_wdf_wren & app_wdf_rdy) and commands (app_en &

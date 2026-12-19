@@ -2,6 +2,7 @@
 encoders with P pictures, chunks for UDP).
 
     h264_check.py gen   DIR   # test pictures -> DIR/fb_mem.hex (DDR3 layout) + DIR/src*.yuv
+    h264_check.py prefix W H  # Verilog PREFIX0 for h264_path: SPS (W x H) + PPS + start code
     h264_check.py check DIR   # DIR/h264_chunks.txt -> reassemble, decode with ffmpeg, compare
                               # with the source (PSNR) and with DIR/rec<n>.txt (the encoder's
                               # reconstruction, bit for bit: the decoder must not drift)
@@ -66,6 +67,67 @@ def base_picture():
     cr = 128 + 50 * ((cx + cy * 2 + 10 * n) % 32 > 16) - 25
     clip = lambda a: np.clip(np.rint(a), 0, 255).astype(np.uint8)
     return clip(luma), clip(cb), clip(cr)
+
+
+# ---------------------------------------------------------------- stream headers
+class Bits:
+    """MSB-first bit writer for SPS/PPS fields."""
+    def __init__(self):
+        self.bits = []
+
+    def u(self, n, v):
+        self.bits += [(v >> (n - 1 - i)) & 1 for i in range(n)]
+
+    def ue(self, v):
+        v += 1
+        self.u(v.bit_length() - 1, 0)
+        self.u(v.bit_length(), v)
+
+    def rbsp(self):
+        self.bits.append(1)                         # rbsp_stop_one_bit
+        while len(self.bits) % 8:
+            self.bits.append(0)
+        out = bytes(int("".join(map(str, self.bits[i:i + 8])), 2) for i in range(0, len(self.bits), 8))
+        res, zeros = bytearray(), 0                 # emulation prevention: 00 00 0x -> 00 00 03 0x
+        for b in out:
+            if zeros >= 2 and b <= 3:
+                res.append(3)
+                zeros = 0
+            res.append(b)
+            zeros = zeros + 1 if b == 0 else 0
+        return bytes(res)
+
+
+def sps(width, height, level=40):
+    """Baseline SPS as h264_path's encoders need it: frame_num 4 bits, POC type 2, one
+    reference frame (P pictures), no cropping (width and height multiples of 16)."""
+    b = Bits()
+    b.u(8, 66)              # profile_idc: Baseline
+    b.u(8, 0)               # constraint flags
+    b.u(8, level)
+    b.ue(0)                 # seq_parameter_set_id
+    b.ue(0)                 # log2_max_frame_num_minus4
+    b.ue(2)                 # pic_order_cnt_type
+    b.ue(1)                 # max_num_ref_frames
+    b.u(1, 0)               # gaps_in_frame_num_allowed
+    b.ue(width // 16 - 1)
+    b.ue(height // 16 - 1)
+    b.u(1, 1)               # frame_mbs_only
+    b.u(1, 1)               # direct_8x8_inference
+    b.u(1, 0)               # frame_cropping
+    b.u(1, 0)               # vui_parameters_present
+    return b"\x00\x00\x00\x01\x67" + b.rbsp()
+
+
+# PPS: hardh264's defaults + deblocking_filter_control_present_flag = 1 (every slice
+# turns the filter off: the encoders' reconstruction is not deblocked)
+PPS = bytes.fromhex("0000000168ce3c80")
+
+
+def prefix(width, height):
+    """h264_path PREFIX0: SPS + PPS + the top slice's start code, as Verilog."""
+    p = sps(width, height) + PPS + b"\x00\x00\x00\x01"
+    return f".PREFIX0_LEN({len(p)}), .PREFIX0({8 * len(p)}'h{p.hex()})"
 
 
 def gen(d):
@@ -197,8 +259,10 @@ def check(d):
 
 
 if __name__ == "__main__":
-    cmd, d = sys.argv[1], Path(sys.argv[2])
-    if cmd == "gen":
+    cmd, d = sys.argv[1], Path(sys.argv[-1])
+    if cmd == "prefix":
+        print(prefix(int(sys.argv[2]), int(sys.argv[3])))
+    elif cmd == "gen":
         gen(d)
     elif cmd == "check":
         sys.exit(0 if check(d) else 1)
