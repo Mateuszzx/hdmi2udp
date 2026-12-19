@@ -108,7 +108,8 @@ module hdmi2udp_top #(
     // otherwise MJPEG is used) or "MJPEG".
     parameter         ENCODER        = "H264",
     parameter integer H264_QP        = 22,        // 0..29 (hardh264: chroma uses the luma QP)
-    parameter integer H264_SPLIT     = 22         // macroblock rows of the top slice (of 45)
+    parameter integer H264_SPLIT     = 22,        // macroblock rows of the top slice (of 45)
+    parameter integer H264_GOP       = 60         // pictures per IDR (1 = I pictures only)
 ) (
     input  wire       clk100,
     input  wire       btn_rst,
@@ -483,6 +484,7 @@ module hdmi2udp_top #(
                 .m_tlast(yuyv_last), .m_tuser(yuyv_user)
             );
             wire [15:0] fb_frames_w, fb_frames_r;
+            wire [15:0] fb_frames_p;              // H.264: P pictures encoded (clk125)
             wire [31:0] fb_dropped;
             // read side: clk125 for the raster reader (MJPEG), clk_sys = the
             // encoders' CLK2 for H.264
@@ -492,6 +494,8 @@ module hdmi2udp_top #(
             wire         done_toggle, q_valid, r_valid, r_pop;
             wire [23:0]  q_addr;
             wire [127:0] r_data;
+            wire [151:0] rw_data;                 // H.264 reference pictures
+            wire         rw_valid, rw_full;
             framebuf #(.IMG_W(ENC_W), .IMG_H(ENC_H)) u_fb (
                 .clk(clk125), .rst(rst_125),
                 .s_tdata(yuyv), .s_tvalid(yuyv_valid), .s_tuser(yuyv_user), .s_tlast(yuyv_last),
@@ -499,6 +503,7 @@ module hdmi2udp_top #(
                 .rclk(rclk), .rrst(rrst),
                 .done_buf(done_buf), .done_toggle(done_toggle), .rd_buf(rd_buf),
                 .q_addr(q_addr), .q_valid(q_valid), .r_data(r_data), .r_valid(r_valid), .r_pop(r_pop),
+                .rw_data(rw_data), .rw_valid(rw_valid), .rw_full(rw_full),
                 .ui_clk(ui_clk), .ui_rst(ui_rst), .calib_done(calib_done),
                 .app_addr(app_addr), .app_cmd(app_cmd), .app_en(app_en),
                 .app_wdf_data(app_wdf_data), .app_wdf_wren(app_wdf_wren), .app_wdf_end(app_wdf_end),
@@ -506,22 +511,32 @@ module hdmi2udp_top #(
                 .app_rd_data(app_rd_data), .app_rd_data_valid(app_rd_data_valid)
             );
             if (H264) begin : g_h264
+                wire [15:0] h264_p_sys;
                 // SPS (1280x720, Baseline, level 4.0) + PPS + start code, from
                 // scripts/h264_eval.py: sps(1280, 720) + PPS + 00 00 00 01
+                // PPS: deblocking_filter_control_present_flag = 1 (slices turn it off)
                 h264_path #(.IMG_W(ENC_W), .IMG_H(ENC_H), .SPLIT(H264_SPLIT), .QP(H264_QP),
-                            .PREFIX0_LEN(25),
-                            .PREFIX0(200'h0000000167420028da014016e40000000168ce388000000001)) u_h264 (
+                            .GOP(H264_GOP), .PREFIX0_LEN(25),
+                            .PREFIX0(200'h0000000167420028da014016e40000000168ce3c8000000001)) u_h264 (
                     .clk2(clk_sys), .rst2(rst_sys), .clk(clk50), .rst1(rst_50),
                     .clk125(clk125), .rst125(rst_125),
                     .done_buf(done_buf), .done_toggle(done_toggle), .rd_buf(rd_buf),
                     .q_addr(q_addr), .q_valid(q_valid), .r_data(r_data), .r_valid(r_valid), .r_pop(r_pop),
+                    .rw_data(rw_data), .rw_valid(rw_valid), .rw_full(rw_full),
                     .m_tdata(j_tdata), .m_tvalid(j_tvalid), .m_tlast(j_tlast),
-                    .frames_enc(), .frames_out(h264_frames), .out_overflow(h264_ovf)
+                    .frames_enc(), .frames_p(h264_p_sys), .skips(), .ref_overflow(),
+                    .frames_out(h264_frames), .out_overflow(h264_ovf)
                 );
                 assign fb_frames_r = h264_frames;       // pictures encoded and sent
+                cdc_bus_handshake #(.W(16)) u_cdc_pframes (
+                    .src_clk(clk_sys), .src_rst(rst_sys), .src_data(h264_p_sys),
+                    .dst_clk(clk125), .dst_rst(rst_125), .dst_data(fb_frames_p), .dst_valid()
+                );
                 assign e_tdata = 24'd0;  assign e_tvalid = 1'b0;
                 assign e_tlast = 1'b0;   assign e_tuser  = 1'b0;
             end else begin : g_raster
+                assign rw_data = 152'd0;  assign rw_valid = 1'b0;
+                assign fb_frames_p = 16'd0;
                 fb_reader #(.IMG_W(ENC_W), .IMG_H(ENC_H)) u_rd (
                     .clk(clk125), .rst(rst_125),
                     .done_buf(done_buf), .done_toggle(done_toggle), .rd_buf(rd_buf),
@@ -534,7 +549,7 @@ module hdmi2udp_top #(
             end
             wire calib125;
             sync_bit u_sync_cal (.clk(clk125), .d(calib_done), .q(calib125));
-            assign ddr_status = {calib125, 2'd3, fb_frames_w, fb_dropped, 16'd0, fb_frames_r};
+            assign ddr_status = {calib125, 2'd3, fb_frames_w, fb_dropped, fb_frames_p, fb_frames_r};
         end else begin : g_memtest
             assign e_tdata = v_tdata;  assign e_tvalid = v_tvalid;  assign v_tready = e_tready;
             assign e_tlast = v_tlast;  assign e_tuser  = v_tuser;

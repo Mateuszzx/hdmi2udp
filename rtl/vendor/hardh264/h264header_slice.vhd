@@ -5,6 +5,10 @@
 --   second encoder can produce the lower slice of the same picture. For
 --   FIRSTMB > 0, ue(FIRSTMB) is pushed as two words (leading zeros, value)
 --   before the rest of the slice header. FIRSTMB = 0 behaves as the original.
+-- Second change: every slice header ends with disable_deblocking_filter_idc
+--   = 1 (ue 010) after slice_qp_delta: the encoder does not deblock its
+--   reconstruction, so the decoder must not either (P frames would drift).
+--   Needs a PPS with deblocking_filter_control_present_flag = 1.
 -- Entity renamed so it cannot clash with the unpatched h264header.
 -------------------------------------------------------------------------
 -------------------------------------------------------------------------
@@ -344,37 +348,38 @@ begin
 			sevf <= '0';
 		end if;
 		if uevf='1' then
-			lbuf <= uevp1;
+			--hdmi2udp patch: + disable_deblocking_filter_idc = ue(1) = 010 (uevp1 < 2^13 for QP 0..51)
+			lbuf <= uevp1(12 downto 0) & "010";
 			if uevp1(15 downto 1)=0 then
-				lbufc <= ZERO+1;
+				lbufc <= ZERO+4;
 			elsif uevp1(15 downto 2)=0 then
-				lbufc <= ZERO+3;
+				lbufc <= ZERO+6;
 			elsif uevp1(15 downto 3)=0 then
-				lbufc <= ZERO+5;
+				lbufc <= ZERO+8;
 			elsif uevp1(15 downto 4)=0 then
-				lbufc <= ZERO+7;
+				lbufc <= ZERO+10;
 			elsif uevp1(15 downto 5)=0 then
-				lbufc <= ZERO+9;
+				lbufc <= ZERO+12;
 			elsif uevp1(15 downto 6)=0 then
-				lbufc <= ZERO+11;
+				lbufc <= ZERO+14;
 			elsif uevp1(15 downto 7)=0 then
-				lbufc <= ZERO+13;
+				lbufc <= ZERO+16;
 			elsif uevp1(15 downto 8)=0 then
-				lbufc <= ZERO+15;
+				lbufc <= ZERO+18;
 			elsif uevp1(15 downto 9)=0 then
-				lbufc <= ZERO+17;
+				lbufc <= ZERO+20;
 			elsif uevp1(15 downto 10)=0 then
-				lbufc <= ZERO+19;
+				lbufc <= ZERO+22;
 			elsif uevp1(15 downto 11)=0 then
-				lbufc <= ZERO+21;
+				lbufc <= ZERO+24;
 			elsif uevp1(15 downto 12)=0 then
-				lbufc <= ZERO+23;
+				lbufc <= ZERO+26;
 			elsif uevp1(15 downto 13)=0 then
-				lbufc <= ZERO+25;
+				lbufc <= ZERO+28;
 			elsif uevp1(15 downto 14)=0 then
-				lbufc <= ZERO+27;
+				lbufc <= ZERO+30;
 			elsif uevp1(15)='0' then
-				lbufc <= ZERO+29;
+				lbufc <= ZERO+31;
 			else
 				lbufc <= ZERO+31;
 			end if;

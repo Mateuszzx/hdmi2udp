@@ -7,8 +7,9 @@ the video port: switch "Video" off here to use scripts/mjpeg_udp_rx.py at the
 same time (and stop scripts/telemetry.py, which needs the telemetry port).
 
 The JPEG frames go to the browser unchanged through a small HTTP server on
-127.0.0.1, so nothing is decoded in Python. H.264 pictures are decoded (PyAV)
-and re-encoded as JPEG for the browser, at most H264_PREVIEW_FPS per second.
+127.0.0.1, so nothing is decoded in Python. H.264 pictures are all decoded
+(PyAV, in the receiver thread: P pictures need every picture before them) and
+re-encoded as JPEG for the browser, at most H264_PREVIEW_FPS per second.
 """
 import http.server
 import socket
@@ -22,7 +23,7 @@ import pandas as pd
 import streamlit as st
 
 import telemetry
-from mjpeg_udp_rx import ANNEXB, Decoder, LiveReceiver, default_port
+from mjpeg_udp_rx import LiveReceiver, default_port
 
 HISTORY_S = 15 * 60
 H264_PREVIEW_FPS = 15            # H.264 -> JPEG for the browser costs CPU
@@ -119,7 +120,7 @@ class Backend:
                 self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
-                rx, seen, dec, t_last = None, 0, None, 0.0
+                rx, seen, t_last = None, 0, 0.0
                 try:
                     while True:
                         if backend.rx is None:
@@ -128,15 +129,12 @@ class Backend:
                         if backend.rx is not rx:
                             rx, seen = backend.rx, 0
                         seen, jpeg = rx.newest(seen, 0.5)
-                        if jpeg and jpeg.startswith(ANNEXB):        # H.264: decode, JPEG again
+                        if hasattr(jpeg, "shape"):                  # H.264: decoded picture (array)
                             if time.monotonic() - t_last < 1 / H264_PREVIEW_FPS:
                                 continue
                             t_last = time.monotonic()
-                            import cv2, numpy as np
-                            dec = dec or Decoder(cv2, np)
-                            img = dec.decode(jpeg)
-                            jpeg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes() \
-                                if img is not None else None
+                            import cv2
+                            jpeg = cv2.imencode(".jpg", jpeg, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()
                         if jpeg:
                             self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
                                              + str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n")
@@ -289,6 +287,8 @@ def show_details(b):
                 f"{t['fb_frames_written']} / {t['fb_frames_read']}",
             "DDR3 frame buffer: words lost, since reset": t["fb_words_lost"],
         }
+        if t["fb_frames_p"]:
+            rows["H.264: P pictures among the frames read (wraps at 65536)"] = t["fb_frames_p"]
     elif t["ddr_calibrated"] is not None:
         rows |= {
             "DDR3 calibrated": "yes" if t["ddr_calibrated"] else "no",

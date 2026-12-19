@@ -10,6 +10,7 @@
 // app_rdy) are taken independently; data may run ahead of its command but
 // must not lag behind it. Here the data runs at most 2 words ahead: their
 // addresses wait in a 2-entry queue, and writes queued this way go first.
+// A second write FIFO (w2_*, same format) is taken when the first is empty.
 // -----------------------------------------------------------------------------
 `default_nettype none
 module ddr_port (
@@ -20,6 +21,9 @@ module ddr_port (
     input  wire [151:0] w_dout,
     input  wire         w_valid,
     output wire         w_pop,
+    input  wire [151:0] w2_dout,
+    input  wire         w2_valid,
+    output wire         w2_pop,
     // read request FIFO (first word fall-through)
     input  wire [23:0]  q_dout,
     input  wire         q_valid,
@@ -44,12 +48,15 @@ module ddr_port (
     reg  [23:0] aq0 = 24'd0, aq1 = 24'd0;   // addresses of words already written
     reg  [1:0]  an  = 2'd0;
 
-    assign app_wdf_wren = cal && w_valid && an != 2'd2;
-    assign app_wdf_data = w_dout[127:0];
+    wire         wsrc = !w_valid;                // 1: second FIFO
+    wire [151:0] wd   = wsrc ? w2_dout : w_dout;
+    assign app_wdf_wren = cal && (w_valid || w2_valid) && an != 2'd2;
+    assign app_wdf_data = wd[127:0];
     assign app_wdf_end  = 1'b1;
     assign app_wdf_mask = 16'h0000;
     wire   dtake        = app_wdf_wren && app_wdf_rdy;
-    assign w_pop        = dtake;
+    assign w_pop        = dtake && !wsrc;
+    assign w2_pop       = dtake && wsrc;
 
     wire   wsel   = an != 2'd0;
     assign app_en   = cal && (wsel || q_valid);
@@ -69,8 +76,8 @@ module ddr_port (
         end else begin
             case ({dtake, wdone})
                 2'b10: begin
-                    if (an == 2'd0) aq0 <= w_dout[151:128];
-                    else            aq1 <= w_dout[151:128];
+                    if (an == 2'd0) aq0 <= wd[151:128];
+                    else            aq1 <= wd[151:128];
                     an <= an + 1'b1;
                 end
                 2'b01: begin
@@ -78,8 +85,8 @@ module ddr_port (
                     an  <= an - 1'b1;
                 end
                 2'b11: begin
-                    if (an == 2'd1) aq0 <= w_dout[151:128];
-                    else begin aq0 <= aq1; aq1 <= w_dout[151:128]; end
+                    if (an == 2'd1) aq0 <= wd[151:128];
+                    else begin aq0 <= aq1; aq1 <= wd[151:128]; end
                 end
                 default: ;
             endcase

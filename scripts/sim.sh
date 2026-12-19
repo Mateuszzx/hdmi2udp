@@ -11,14 +11,15 @@ export PATH="$VIVADO_BIN:$PATH"
 
 DIGI="$ROOT/ip/vivado-library/ip"
 MJZ="$ROOT/ip/mjpegZero/rtl"
-# hardh264 (VHDL) + our patched copies (rtl/vendor/hardh264: slice header, top level)
+# hardh264 (VHDL) + our patched copies and additions (rtl/vendor/hardh264)
 H264SRC="$ROOT/ip/hardh264/src"
-H264=( "$H264SRC"/h264components.vhd "$H264SRC"/misc.vhd "$H264SRC"/h264intra4x4.vhd
-       "$H264SRC"/h264intra8x8cc.vhd "$H264SRC"/h264coretransform.vhd "$H264SRC"/h264dctransform.vhd
-       "$H264SRC"/h264quantise.vhd "$H264SRC"/h264dequantise.vhd "$H264SRC"/h264invtransform.vhd
-       "$H264SRC"/h264recon.vhd "$H264SRC"/h264buffer.vhd "$H264SRC"/h264cavlc.vhd
-       "$H264SRC"/h264tobytes.vhd
-       "$ROOT"/rtl/vendor/hardh264/h264header_slice.vhd "$ROOT"/rtl/vendor/hardh264/h264_enc_core.vhd )
+H264V="$ROOT/rtl/vendor/hardh264"
+H264=( "$H264SRC"/h264components.vhd "$H264SRC"/misc.vhd
+       "$H264SRC"/h264coretransform.vhd "$H264SRC"/h264dctransform.vhd
+       "$H264V"/h264quantise_p.vhd "$H264SRC"/h264dequantise.vhd "$H264SRC"/h264invtransform.vhd
+       "$H264SRC"/h264recon.vhd "$H264SRC"/h264cavlc.vhd "$H264SRC"/h264tobytes.vhd
+       "$H264V"/h264intra4x4_p.vhd "$H264V"/h264intra8x8cc_p.vhd "$H264V"/h264buffer_p.vhd
+       "$H264V"/h264_pmbhead.vhd "$H264V"/h264header_slice.vhd "$H264V"/h264_enc_core.vhd )
 MJPEG=( "$MJZ"/bram_sdp.v "$MJZ"/input_buffer.v "$MJZ"/dct_1d.v "$MJZ"/dct_2d.v
         "$MJZ"/quantizer.v "$MJZ"/huffman_encoder.v "$MJZ"/bitstream_packer.v
         "$MJZ"/jfif_writer.v "$MJZ"/axi4_lite_regs.v "$MJZ"/rgb_to_ycbcr.v
@@ -32,7 +33,7 @@ RTL=(
   "$ROOT/rtl/async_fifo.v" "$ROOT/rtl/sync_fifo.v" "$ROOT/rtl/video_to_axis.v"
   "$ROOT/rtl/jpeg_packetizer.v" "$ROOT/rtl/ddr3_memtest.v" "$ROOT/rtl/fb_writer.v" "$ROOT/rtl/fb_reader.v"
   "$ROOT/rtl/ddr_port.v" "$ROOT/rtl/framebuf.v" "$ROOT/rtl/enc_diag.v"
-  "$ROOT/rtl/h264_mbseq.v" "$ROOT/rtl/h264_feed.v" "$ROOT/rtl/h264_out.v" "$ROOT/rtl/h264_merge.v"
+  "$ROOT/rtl/h264_mbseq.v" "$ROOT/rtl/h264_refwr.v" "$ROOT/rtl/h264_feed.v" "$ROOT/rtl/h264_out.v" "$ROOT/rtl/h264_merge.v"
   "$ROOT/rtl/h264_path.v" "$ROOT/rtl/mjpeg_encoder.v" "$ROOT/rtl/rgb_to_yuyv.v"
 )
 

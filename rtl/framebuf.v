@@ -10,6 +10,10 @@
 // complete buffer (done_buf + done_toggle) to rclk, the buffer the reader is
 // on (rd_buf) back to clk. A late rd_buf is harmless: the writer also avoids
 // done_buf, and the reader only ever starts on done_buf.
+// rw_*: a second write stream on the rclk side, {word address, data} like the
+// writer's (the H.264 encoders' reference pictures); ddr_port takes it when
+// the input writer has nothing waiting. rw_valid must not be set while
+// rw_full.
 // The async FIFOs are named u_afifo_* (constraints/mimas_a7_m1.xdc bounds
 // their Gray-pointer crossings).
 // -----------------------------------------------------------------------------
@@ -41,6 +45,9 @@ module framebuf #(
     output wire [127:0] r_data,
     output wire         r_valid,
     input  wire         r_pop,
+    input  wire [151:0] rw_data,
+    input  wire         rw_valid,
+    output wire         rw_full,
     // MIG user interface
     input  wire         ui_clk,
     input  wire         ui_rst,
@@ -85,6 +92,13 @@ module framebuf #(
         .dst_clk(clk), .dst_rst(rst), .dst_data(rd_buf_w), .dst_valid()
     );
 
+    // ---- second write stream (rclk)
+    wire [151:0] w2_dout;
+    wire         w2_dvalid, w2_pop;
+    async_fifo #(.W(152), .AW(6)) u_afifo_rw (
+        .wclk(rclk), .wrst(rrst), .din(rw_data), .wr_en(rw_valid), .full(rw_full),
+        .rclk(ui_clk), .rrst(ui_rst), .dout(w2_dout), .dout_valid(w2_dvalid), .rd_en(w2_pop)
+    );
     // ---- read requests and data
     wire [23:0]  q_dout;
     wire         q_dvalid, q_pop;
@@ -103,6 +117,7 @@ module framebuf #(
     ddr_port u_port (
         .clk(ui_clk), .rst(ui_rst), .calib_done(calib_done),
         .w_dout(w_dout), .w_valid(w_dvalid), .w_pop(w_pop),
+        .w2_dout(w2_dout), .w2_valid(w2_dvalid), .w2_pop(w2_pop),
         .q_dout(q_dout), .q_valid(q_dvalid), .q_pop(q_pop),
         .r_din(r_din), .r_wr(r_wr),
         .app_addr(app_addr), .app_cmd(app_cmd), .app_en(app_en),

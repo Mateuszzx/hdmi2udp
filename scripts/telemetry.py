@@ -36,14 +36,16 @@ def parse(data):
      lock_losses, _, broken_enc, broken_eth, frames_sent) = RECORD.unpack(data[:RECORD.size])
     ddr = dict(ddr_calibrated=None, ddr_phase=None, ddr_passes=None, ddr_errors=None,
                ddr_pass_s=None, ddr_mb_s=None,
-               fb_frames_written=None, fb_frames_read=None, fb_words_lost=None)
+               fb_frames_written=None, fb_frames_read=None, fb_words_lost=None, fb_frames_p=None)
     if data[4] >= 2:
         dflags, _, passes, errors, pass_cyc, _ = DDR3.unpack(data[RECORD.size:])
         ddr["ddr_calibrated"] = bool(dflags & 1)
         ddr["ddr_phase"] = ("wait", "write", "read", "framebuffer")[dflags >> 1 & 3]
         if ddr["ddr_phase"] == "framebuffer":
             # frame buffer mode: same fields, other meaning (counters wrap at 2^16)
-            ddr.update(fb_frames_written=passes, fb_words_lost=errors, fb_frames_read=pass_cyc & 0xFFFF)
+            # H.264: the high half counts the P pictures among the ones read (0 for MJPEG)
+            ddr.update(fb_frames_written=passes, fb_words_lost=errors, fb_frames_read=pass_cyc & 0xFFFF,
+                       fb_frames_p=pass_cyc >> 16)
         else:
             pass_s = pass_cyc / 100e6 if pass_cyc else None
             ddr.update(ddr_passes=passes, ddr_errors=errors, ddr_pass_s=pass_s,
@@ -91,7 +93,9 @@ def ddr_summary(t):
         return "  DDR3: calibrating"
     if t["ddr_phase"] == "framebuffer":
         return (f"  DDR3 frame buffer: {t['fb_frames_written']} frames written, "
-                f"{t['fb_frames_read']} read, {t['fb_words_lost']} words lost")
+                f"{t['fb_frames_read']} read"
+                + (f" ({t['fb_frames_p']} of them P pictures)" if t["fb_frames_p"] else "")
+                + f", {t['fb_words_lost']} words lost")
     rate = f", {t['ddr_mb_s']} MB/s" if t["ddr_mb_s"] else ""
     return f"  DDR3: {t['ddr_passes']} passes, {t['ddr_errors']} errors{rate}"
 

@@ -117,8 +117,13 @@ module udp_mjpeg_streamer #(
                                   DST_IP[31:16] + DST_IP[15:0];
     wire [19:0] remain   = fr_len - sent;
     wire [15:0] udp_len  = {5'd0, plen} + 16'd8;
-    wire [11:0] fcs_pos  = HDR + plen;           // first FCS byte position
-    wire [11:0] last_pos = HDR + plen + 3;
+    // Ethernet frames must be at least 60 bytes before the FCS (preamble + 60 =
+    // byte 68): shorter ones (UDP payload < 18 bytes, e.g. a small last H.264
+    // chunk) get zero padding; IP/UDP lengths keep the true size. Runts are
+    // dropped silently by NICs and switches.
+    wire [11:0] pay_end  = HDR + plen;           // first byte after the payload
+    wire [11:0] fcs_pos  = pay_end < 12'd68 ? 12'd68 : pay_end;   // first FCS byte position
+    wire [11:0] last_pos = fcs_pos + 3;
 
     always @(posedge clk) begin
         if (rst) begin
@@ -258,6 +263,8 @@ module udp_mjpeg_streamer #(
                     default: a_byte = 8'h00;       // UDP checksum = 0
                 endcase
             end
+            else if (p >= pay_end && p < fcs_pos)
+                a_byte = 8'h00;            // padding to the minimum frame size
             else if (p < fcs_pos) begin
                 if (tlm_r)
                     a_byte = tlm_sh[8*TLM_BYTES-1 -: 8];

@@ -56,3 +56,40 @@ def test_jpeg_and_h264_side_by_side():
     a, b, au = picture(7)
     out = df.feed(b"\xff\xd8jpeg\xff\xd9") + [x for p in a + b for x in df.feed(p)]
     assert out == [b"\xff\xd8jpeg\xff\xd9", au] and df.frames == 2
+
+
+# ---- H264Player: in-order decoding of P pictures, waiting for an IDR after a loss
+# tests/data/h264_idr_5p_128x80.264: tb_h264's stream (scripts/sim.sh tb_h264 ->
+# sim_build/tb_h264/out.264): one IDR then five P pictures, 128x80, every access unit
+# starting with SPS + PPS.
+STREAM = Path(__file__).resolve().parent / "data" / "h264_idr_5p_128x80.264"
+
+
+def access_units():
+    data = STREAM.read_bytes()
+    sps = b"\x00\x00\x00\x01\x67"
+    starts = [i for i in range(len(data)) if data.startswith(sps, i)]
+    return [data[a:b] for a, b in zip(starts, starts[1:] + [len(data)])]
+
+
+def test_player_decodes_idr_and_p_in_order():
+    from mjpeg_udp_rx import H264Player, is_idr
+    aus = access_units()
+    assert len(aus) == 6 and is_idr(aus[0]) and not any(is_idr(a) for a in aus[1:])
+    pl = H264Player()
+    pics = [pl.push(n, au) for n, au in enumerate(aus)]
+    assert all(p is not None and p.shape == (80, 128, 3) for p in pics)
+    assert pl.waiting == 0 and pl.bad == 0
+
+
+def test_player_waits_for_idr():
+    from mjpeg_udp_rx import H264Player
+    aus = access_units()
+    pl = H264Player()
+    assert pl.push(1, aus[1]) is None                # joined mid-GOP: no IDR yet
+    assert pl.push(0, aus[0]) is not None            # (numbers wrap; any IDR starts it)
+    assert pl.push(1, aus[1]) is not None
+    assert pl.push(3, aus[3]) is None                # picture 2 lost
+    assert pl.push(4, aus[4]) is None                # still waiting for an IDR
+    assert pl.push(5, aus[0]) is not None            # the next IDR
+    assert pl.waiting == 3

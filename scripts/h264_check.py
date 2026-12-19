@@ -1,8 +1,10 @@
-"""Stimulus and check for sim/tb_h264.v (the H.264 path: DDR3 frame buffer read side,
-two hardh264 encoders, chunks for UDP).
+"""Stimulus and check for sim/tb_h264.v (the H.264 path: DDR3 frame buffer, two hardh264
+encoders with P pictures, chunks for UDP).
 
     h264_check.py gen   DIR   # test pictures -> DIR/fb_mem.hex (DDR3 layout) + DIR/src*.yuv
     h264_check.py check DIR   # DIR/h264_chunks.txt -> reassemble, decode with ffmpeg, compare
+                              # with the source (PSNR) and with DIR/rec<n>.txt (the encoder's
+                              # reconstruction, bit for bit: the decoder must not drift)
 
 Called by scripts/sim.sh around tb_h264. Picture size and memory layout must match the
 testbench parameters below.
@@ -19,12 +21,38 @@ W, H = 128, 80                  # 8 x 5 macroblocks; slices of 2 and 3 rows
 LINE_LOG2, BUF_LOG2 = 7, 15     # 128-byte lines, 32 KB buffers
 if os.environ.get("H264_WIDE") == "1":                       # tb_h264 with WIDE defined
     W, H, LINE_LOG2, BUF_LOG2 = 1280, 64, 11, 18
-FRAMES = 2                      # buffers 0 and 1
-MIN_PSNR = 34.0                 # dB, luma, QP 22 on these pictures
+BUFFERS = 3                     # input buffers 0..2 in fb_mem.hex
+PICS = [0, 1, 2, 2, 2, 2]       # buffer encoded as picture n: IDR, P (local change), P (shifted), repeats
+if os.environ.get("H264_WIDE") == "1":
+    PICS = [0, 2]               # IDR, then a P picture with every macroblock coded
+MIN_PSNR = 34.0                 # dB, QP 22 on these pictures
+DENSE = os.environ.get("H264_DENSE") == "1"   # picture 2 with heavy noise (worst case for P)
+if DENSE:
+    MIN_PSNR = 30.0             # noise costs PSNR; the bit-exact check is what matters
 
 
 def picture(n):
-    """Test picture n (YUV 4:2:0 planes): gradients, edges, text-like detail, noise."""
+    """Test picture for buffer n (YUV 4:2:0 planes). 0: gradients, edges, text-like detail,
+    noise; 1: picture 0 with a changed area (most macroblocks unchanged: P_Skip); 2: picture 0
+    shifted 3 pixels right and 2 down (little is the same in place)."""
+    if n == 1:
+        yp, cb, cr = (a.copy() for a in base_picture())
+        yp[24:44, 40:72] = 255 - yp[24:44, 40:72]
+        cb[12:22, 20:36] = 90
+        return yp, cb, cr
+    if n == 2:
+        yp, cb, cr = base_picture()
+        yp, cb, cr = np.roll(yp, (2, 3), (0, 1)), np.roll(cb, (1, 1), (0, 1)), np.roll(cr, (1, 1), (0, 1))
+        if DENSE:       # + strong noise of its own: like a moving camera, every block busy
+            rng = np.random.default_rng(99)
+            noisy = lambda a, sd: np.clip(a + rng.normal(0, sd, a.shape), 0, 255).astype(np.uint8)
+            yp, cb, cr = noisy(yp, 30), noisy(cb, 12), noisy(cr, 12)
+        return yp, cb, cr
+    return base_picture()
+
+
+def base_picture():
+    n = 0
     rng = np.random.default_rng(10 + n)
     y, x = np.mgrid[0:H, 0:W]
     luma = (x * 255 // (W - 1)) * 0.5 + (y * 255 // (H - 1)) * 0.3
@@ -42,7 +70,7 @@ def picture(n):
 
 def gen(d):
     words = {}                                                   # word address -> 16 bytes
-    for n in range(FRAMES):
+    for n in range(BUFFERS):
         yp, cb, cr = picture(n)
         (d / f"src{n}.yuv").write_bytes(yp.tobytes() + cb.tobytes() + cr.tobytes())
         base = n << BUF_LOG2
@@ -91,6 +119,33 @@ def assemble(cs):
     return frames, aus
 
 
+def recon(path):
+    """The testbench's dump of a reference buffer (word address, 128-bit word) -> YUV 4:2:0."""
+    words = {}
+    for line in path.read_text().splitlines():
+        a, v = line.split()
+        words[int(a, 16)] = bytes.fromhex(f"{int(v, 16):032x}")[::-1]      # pixel k = byte k
+    base = min(words) & ~((1 << (BUF_LOG2 - 4)) - 1)
+    yp = np.zeros((H, W), np.uint8)
+    cb = np.zeros((H // 2, W // 2), np.uint8)
+    cr = np.zeros((H // 2, W // 2), np.uint8)
+    for row in range(H):
+        for k in range(W // 16):
+            yp[row, 16 * k:16 * k + 16] = np.frombuffer(words[base + (row << (LINE_LOG2 - 4)) + k], np.uint8)
+    ch = base + (1 << (BUF_LOG2 - 5))
+    for row in range(H // 2):
+        for k in range(W // 32):
+            a = ch + (row << (LINE_LOG2 - 4)) + k
+            cb[row, 16 * k:16 * k + 16] = np.frombuffer(words[a], np.uint8)
+            cr[row, 16 * k:16 * k + 16] = np.frombuffer(words[a + (1 << (LINE_LOG2 - 5))], np.uint8)
+    return np.concatenate([yp.ravel(), cb.ravel(), cr.ravel()])
+
+
+def nal_types(au):
+    """NAL unit types in an Annex-B access unit."""
+    return [au[i + 3] & 0x1F for i in range(len(au) - 3) if au[i:i + 3] == b"\0\0\1"]
+
+
 def psnr(a, b):
     mse = np.mean((a.astype(np.float64) - b.astype(np.float64)) ** 2)
     return float("inf") if mse == 0 else 10 * math.log10(255 ** 2 / mse)
@@ -100,36 +155,43 @@ def check(d):
     cs = chunks(d / "h264_chunks.txt")
     frames, aus = assemble(cs)
     print(f"  {len(cs)} chunks, pictures {frames}, sizes {[len(a) for a in aus]} bytes")
-    assert frames == list(range(FRAMES)), f"expected pictures 0..{FRAMES - 1}"
+    assert frames == list(range(len(PICS))), f"expected pictures 0..{len(PICS) - 1}"
     ok = True
     for n, au in enumerate(aus):
         assert au.startswith(bytes.fromhex("0000000167")), "access unit must start with the SPS"
-        (d / f"out{n}.264").write_bytes(au)
-        r = subprocess.run(["ffmpeg", "-v", "error", "-f", "h264", "-i", "-", "-pix_fmt", "yuv420p",
-                            "-f", "rawvideo", "-"], input=au, capture_output=True)
-        if r.returncode or r.stderr:
-            print(f"  FAIL picture {n}: ffmpeg says: {r.stderr.decode(errors='replace').strip()[:300]}")
+        want = [7, 8, 5, 5] if n == 0 else [7, 8, 1, 1]
+        if nal_types(au) != want:
+            print(f"  FAIL picture {n}: NAL types {nal_types(au)}, expected {want}")
             ok = False
-            continue
-        dec = np.frombuffer(r.stdout, np.uint8)
-        src = np.frombuffer((d / f"src{n}.yuv").read_bytes(), np.uint8)
-        if dec.size != src.size:
-            print(f"  FAIL picture {n}: decoded {dec.size} bytes, expected {src.size}")
-            ok = False
-            continue
-        py, pc = psnr(dec[:W * H], src[:W * H]), psnr(dec[W * H:], src[W * H:])
-        good = py >= MIN_PSNR and pc >= MIN_PSNR
-        print(f"  {'ok  ' if good else 'FAIL'} picture {n}: decodes cleanly, PSNR Y {py:.1f} dB, "
-              f"CbCr {pc:.1f} dB (min {MIN_PSNR})")
-        ok &= good
-    # both pictures in one stream (the receiver's view): two IDR access units in a row
-    r = subprocess.run(["ffmpeg", "-v", "error", "-f", "h264", "-i", "-", "-f", "null", "-"],
-                       input=b"".join(aus), capture_output=True)
+    stream = b"".join(aus)
+    (d / "out.264").write_bytes(stream)
+    # the whole stream, as the receiver sees it: P pictures need the ones before them
+    r = subprocess.run(["ffmpeg", "-v", "error", "-f", "h264", "-i", "-", "-fps_mode", "passthrough",
+                        "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"], input=stream, capture_output=True)
     if r.returncode or r.stderr:
-        print(f"  FAIL stream of {len(aus)} pictures: {r.stderr.decode(errors='replace').strip()[:300]}")
-        ok = False
-    else:
-        print(f"  ok   stream of {len(aus)} pictures decodes cleanly")
+        print(f"  FAIL stream: ffmpeg says: {r.stderr.decode(errors='replace').strip()[:400]}")
+        print("H264 CHECK FAILED")
+        return False
+    size = W * H * 3 // 2
+    dec = np.frombuffer(r.stdout, np.uint8)
+    if dec.size != size * len(PICS):
+        print(f"  FAIL stream: decoded {dec.size // size} pictures, expected {len(PICS)}")
+        print("H264 CHECK FAILED")
+        return False
+    print(f"  ok   stream of {len(aus)} pictures decodes cleanly")
+    for n, b in enumerate(PICS):
+        pic = dec[n * size:(n + 1) * size]
+        src = np.frombuffer((d / f"src{b}.yuv").read_bytes(), np.uint8)
+        py, pc = psnr(pic[:W * H], src[:W * H]), psnr(pic[W * H:], src[W * H:])
+        rec = recon(d / f"rec{n}.txt")
+        exact = np.array_equal(pic, rec)
+        good = py >= MIN_PSNR and pc >= MIN_PSNR and exact
+        kind = "IDR" if n == 0 else "P  "
+        print(f"  {'ok  ' if good else 'FAIL'} picture {n} ({kind}, {len(aus[n]):6d} bytes): "
+              f"PSNR Y {py:.1f} dB, CbCr {pc:.1f} dB (min {MIN_PSNR}); "
+              + ("decoder = encoder reconstruction" if exact else
+                 f"decoder differs from the reconstruction in {int(np.sum(pic != rec))} values"))
+        ok &= good
     print("H264 CHECK PASSED" if ok else "H264 CHECK FAILED")
     return ok
 

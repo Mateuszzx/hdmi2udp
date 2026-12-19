@@ -7,6 +7,22 @@
 --     byte alignment at the end of the slice, then tobytes_DONE pulses.
 --     The original drove its align_VALID from nowhere (only the testbench
 --     h264topsim pulses it).
+--   * P slices (PSLICE = 1, stage 4 of hdmi2udp): the predictors take the
+--     reference pixels on intra4x4_REFI / intra8x8cc_refi (strobed with the
+--     current ones) and code P_L0_16x16 with them (h264intra4x4_p,
+--     h264intra8x8cc_p); h264buffer_p + h264_pmbhead write the P slice and
+--     macroblock headers and turn all-zero macroblocks into P_Skip. In P
+--     slices ALIGN goes to h264_pmbhead (pending skip run first), and the
+--     quantiser uses a wider dead zone (h264quantise_p).
+--   * every slice disables the deblocking filter (h264header_slice,
+--     h264_pmbhead): the reconstruction here is not deblocked.
+--   * h264tobytes runs on CLK2: it packs at most 4 bits per clock, which on
+--     CLK limited dense pictures (P pictures with every block coded). Each
+--     CLK-domain word becomes one CLK2 pulse (tobytes_valid2); tobytes_BYTE /
+--     STROBE / DONE are therefore CLK2-domain outputs now.
+--   * REC_*: the reconstructed pixels (recon output, 4 per word) for the
+--     reference frame: luma in 4x4-block order (16 blocks x 4 rows),
+--     chroma Cb blocks 0-3 then Cr 0-3 (4 rows each), per macroblock.
 -------------------------------------------------------------------------
 -------------------------------------------------------------------------
 -- H264 top level (skeleton) - VHDL
@@ -112,7 +128,18 @@ entity h264_enc_core is
 		signal tobytes_BYTE : out std_logic_vector(7 downto 0) := (others=>'0');
 		signal tobytes_STROBE : out std_logic := '0';	-- BYTE valid
 		signal tobytes_DONE : out std_logic := '0';		-- NAL all done
-		signal ALIGN : in std_logic := '0'		-- end of slice (CLK, hdmi2udp patch)
+		signal ALIGN : in std_logic := '0';		-- end of slice (CLK, hdmi2udp patch)
+		-- P slices and reference output (hdmi2udp patch)
+		signal PSLICE : in std_logic := '0';
+		signal intra4x4_REFI : in std_logic_vector(31 downto 0) := (others => '0');
+		signal intra8x8cc_refi : in std_logic_vector(31 downto 0) := (others => '0');
+		signal REC_STROBE : out std_logic;		-- luma row of 4 reconstructed pixels
+		signal REC_CSTROBE : out std_logic;	-- chroma row
+		signal REC_DATA : out std_logic_vector(31 downto 0);
+		signal SKIPS : out std_logic_vector(15 downto 0);	-- P_Skips in the last P slice
+		-- debug (simulation profile): tobytes ready, buffer ready for input,
+		-- coretransform ready, buffer MBREQ, CAVLC busy, merger overflow
+		signal DBG : out std_logic_vector(7 downto 0)
 	);
 end h264_enc_core;
 
@@ -228,11 +255,34 @@ architecture hw of h264_enc_core is
 	signal mbx : std_logic_vector(IWBITS-1 downto 0) := (others=>'0');	--macroblock x counter
 	signal mbxcc : std_logic_vector(IWBITS-1 downto 0) := (others=>'0'); --macroblock x counter for chroma
 	signal align_VALID : std_logic;	--from ALIGN (hdmi2udp patch)
+	signal header_NEWSLICE : std_logic;
+	signal header_LSTROBE : std_logic;
+	signal xbuffer_MBREQ : std_logic;
+	signal xbuffer_MBZERO : std_logic;
+	signal xbuffer_NZERO : std_logic;
+	signal ph_MBGO : std_logic;
+	signal ph_VE : std_logic_vector(24 downto 0);
+	signal ph_VL : std_logic_vector(4 downto 0);
+	signal ph_VALID : std_logic;
+	signal ph_BUSY : std_logic;
+	signal ph_OVF : std_logic;
+	signal ck_tog : std_logic := '0';		--toggles every CLK
+	signal ck_tog2 : std_logic := '0';		--its CLK2 copy
+	signal tobytes_valid2 : std_logic;
+	signal xbuffer_MBFIRST : std_logic;
+	signal cavlc_VS : std_logic;
+	signal nout_st : std_logic_vector(4 downto 0);
 	--
 begin
-	align_VALID <= ALIGN;
+	align_VALID <= ALIGN and not PSLICE;
+	header_NEWSLICE <= NEWSLICE and not PSLICE;
+	header_LSTROBE <= intra4x4_strobeo and not PSLICE;
+	REC_STROBE <= recon_FBSTROBE;
+	REC_CSTROBE <= recon_FBCSTROBE;
+	REC_DATA <= recon_FEEDB;
+	DBG <= "00" & ph_OVF & ph_BUSY & xbuffer_MBREQ & coretransform_ready & xbuffer_READYI & tobytes_ready;
 	--
-	intra4x4 : h264intra4x4
+	intra4x4 : entity work.h264intra4x4_p
 	port map (
 		CLK => clk2,
 		--
@@ -241,6 +291,8 @@ begin
 		NEWLINE => NEWLINE,
 		STROBEI => intra4x4_strobei,
 		DATAI => intra4x4_datai,
+		REFI => intra4x4_REFI,
+		INTER => PSLICE,
 		READYI => intra4x4_readyi,
 		--
 		-- top interface:
@@ -269,7 +321,7 @@ begin
 	intra4x4_TOPI <= toppix(conv_integer(mbx & intra4x4_XXO));
 	intra4x4_TOPMI <= topmode(conv_integer(mbx & intra4x4_XXO));
 	--
-	intra8x8cc : h264intra8x8cc
+	intra8x8cc : entity work.h264intra8x8cc_p
 	port map (
 		CLK2 => clk2,
 		--
@@ -278,6 +330,8 @@ begin
 		NEWLINE => NEWLINE,
 		STROBEI => intra8x8cc_strobei,
 		DATAI => intra8x8cc_datai,
+		REFI => intra8x8cc_refi,
+		INTER => PSLICE,
 		READYI => intra8x8cc_readyi,
 		--
 		-- top interface:
@@ -305,13 +359,13 @@ begin
 	generic map ( FIRSTMB => FIRSTMB )
 	port map (
 		CLK => clk,
-		NEWSLICE => NEWSLICE,
+		NEWSLICE => header_NEWSLICE,
 		--LASTSLICE => '1'
 		SINTRA => '1',	--all slices are Intra in this test
 		--
 		MINTRA => '1',	--ditto all mbs
-		LSTROBE => intra4x4_strobeo,
-		CSTROBE => intra4x4_strobeo, --header_cstrobe,
+		LSTROBE => header_LSTROBE,
+		CSTROBE => header_LSTROBE, --header_cstrobe,
 		QP => qp,
 		--
 		PMODE => intra4x4_PMODEO,
@@ -356,11 +410,12 @@ begin
 	);
 	dctransform_readyo <= intra4x4_CHREADY and not coretransform_valid;
 	--
-	quantise : h264quantise
+	quantise : entity work.h264quantise_p
 	port map (
 		CLK => clk2,
 		ENABLE => quantise_ENABLE, 
 		QP => qp,
+		INTER => PSLICE,
 		DCCI => dctransform_VALID,
 		YNIN => quantise_YNIN,
 		ZOUT => quantise_zout,
@@ -426,7 +481,7 @@ begin
 		DATAO => recon_FEEDB
 	);
 	--
-	xbuffer : h264buffer
+	xbuffer : entity work.h264buffer_p
 	port map (
 		CLK => clk2,
 		NEWSLICE => NEWSLICE,
@@ -450,7 +505,38 @@ begin
 		--
 		READYO => cavlc_ready,
 		TREADYO => tobytes_ready,
-		HVALID => header_valid
+		HVALID => header_valid,
+		PSLICE => PSLICE,
+		MBREQ => xbuffer_MBREQ,
+		MBZERO => xbuffer_MBZERO,
+		MBGO => ph_MBGO,
+		NZERO => xbuffer_NZERO,
+		MBFIRST => xbuffer_MBFIRST
+	);
+	-- CAVLC busy: collecting a block, or holding/outputting one (XSTATE)
+	ph_BUSY <= cavlc_enable or not cavlc_ready or
+	           (cavlc_XSTATE(2) or cavlc_XSTATE(1) or cavlc_XSTATE(0));
+	pheader : entity work.h264_pmbhead
+	generic map ( FIRSTMB => FIRSTMB, QUIET => 4 )
+	port map (
+		CLK => clk,
+		NEWSLICE => NEWSLICE,
+		PSLICE => PSLICE,
+		QP => qp,
+		MBREQ => xbuffer_MBREQ,
+		MBZERO => xbuffer_MBZERO,
+		MBGO => ph_MBGO,
+		ALIGN => ALIGN,
+		BUSYIN => ph_BUSY,
+		CVE => cavlc_VE,
+		CVL => cavlc_VL,
+		CVALID => cavlc_VALID,
+		CVS => cavlc_VS,
+		VE => ph_VE,
+		VL => ph_VL,
+		VALID => ph_VALID,
+		SKIPS => SKIPS,
+		OVERFLOW => ph_OVF
 	);
 	--
 	cavlc : h264cavlc
@@ -461,7 +547,8 @@ begin
 		READY => cavlc_ready,
 		VIN => cavlc_vin,
 		NIN => cavlc_nin,
-		SIN => '0',
+		SIN => xbuffer_MBFIRST,
+		VS => cavlc_VS,
 		--VS => cavlc_vs,
 		VE => cavlc_ve,
 		VL => cavlc_vl,
@@ -472,8 +559,8 @@ begin
 	--
 	tobytes: h264tobytes
 	port map (
-		CLK => clk,
-		VALID => tobytes_valid,
+		CLK => clk2,
+		VALID => tobytes_valid2,
 		READY => tobytes_ready,
 		VE => tobytes_ve,
 		VL => tobytes_vl,
@@ -482,19 +569,37 @@ begin
 		DONE => tobytes_DONE
 	);
 	tobytes_ve <= b"00000"&header_ve when header_valid='1' else
-					cavlc_ve when cavlc_valid='1' else
+					ph_VE when ph_VALID='1' else
+					cavlc_ve when cavlc_valid='1' and PSLICE='0' else
 					'0'&x"030080";		--align+done pattern
 	tobytes_vl <= header_vl when header_valid='1' else
-					cavlc_vl when cavlc_valid='1' else
+					ph_VL when ph_VALID='1' else
+					cavlc_vl when cavlc_valid='1' and PSLICE='0' else
 					b"01000";			--8 bits (1 + 7 for align)
-	tobytes_valid <= header_valid or align_VALID or cavlc_valid;
+	-- P slices: the CAVLC output goes through h264_pmbhead (headers merged in)
+	tobytes_valid <= header_valid or ph_VALID or align_VALID or (cavlc_valid and not PSLICE);
 	--
+-- CLK word -> one CLK2 pulse: a CLK-domain signal is seen at two CLK2 edges;
+-- take the first (where ck_tog has changed but ck_tog2 not yet)
+process(CLK)
+begin
+	if rising_edge(CLK) then
+		ck_tog <= not ck_tog;
+	end if;
+end process;
+process(CLK2)
+begin
+	if rising_edge(CLK2) then
+		ck_tog2 <= ck_tog;
+	end if;
+end process;
+	tobytes_valid2 <= tobytes_valid and (ck_tog xor ck_tog2);
 process(CLK2)	--nout/nin processing for CAVLC
 begin
 	if rising_edge(CLK2) then
 		if xbuffer_NLOAD='1' then
-			ninleft(conv_integer(xbuffer_NY)) <= cavlc_NOUT;
-			nintop(conv_integer(ninx&xbuffer_NX)) <= cavlc_NOUT;
+			ninleft(conv_integer(xbuffer_NY)) <= nout_st;
+			nintop(conv_integer(ninx&xbuffer_NX)) <= nout_st;
 		else
 			ninl <= ninleft(conv_integer(xbuffer_NY));
 			nint <= nintop(conv_integer(ninx&xbuffer_NX));
@@ -506,6 +611,7 @@ begin
 		end if;
 	end if;
 end process;
+	nout_st <= (others => '0') when xbuffer_NZERO='1' else cavlc_NOUT;
 	cavlc_NIN <=
 		ninl when xbuffer_NV=1 else
 		nint when xbuffer_NV=2 else

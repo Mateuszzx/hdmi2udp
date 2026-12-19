@@ -120,11 +120,11 @@ set_max_delay -datapath_only 8.0 \
     -to   [get_cells -hier -filter {NAME =~ *u_sync_cal/sr_reg[0]}]
 
 ## H.264 path (h264_path): the encoders run on clk50 (CLK) + clk_sys (CLK2),
-## same MMCM, edges aligned - timed as synchronous. Their output reaches
-## clk125 through async_fifo u_afifo_o* (covered above); the output-overflow
-## flag through sync_bit u_sync_oovf.
+## same MMCM, edges aligned - timed as synchronous. Their output (tobytes and
+## h264_out on clk_sys) reaches clk125 through async_fifo u_afifo_o* (covered
+## above); the output-overflow flag through sync_bit u_sync_oovf.
 set_max_delay -datapath_only 8.0 \
-    -from [get_clocks -of_objects [get_pins u_clk_gen/u_bufg_50/O]] \
+    -from [get_clocks -of_objects [get_pins u_clk_gen/u_bufg_sys/O]] \
     -to   [get_cells -hier -filter {NAME =~ *u_sync_oovf/sr_reg[0]}]
 
 ## Clock regions: the HDMI RX (bank 35, X1Y1) needs that region's MMCM for

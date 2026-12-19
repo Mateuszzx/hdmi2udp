@@ -1,5 +1,5 @@
 // -----------------------------------------------------------------------------
-// h264_out: one hardh264 encoder's byte output (CLK domain, no backpressure)
+// h264_out: one hardh264 encoder's byte output (tobytes: CLK2 domain, no backpressure)
 // -> entries {end, byte} for an async FIFO towards h264_merge.
 //
 // At the start of each slice (NEWSLICE rising) PREFIX_LEN bytes of PREFIX go
@@ -17,12 +17,12 @@ module h264_out #(
     parameter integer PREFIX_LEN = 4,                    // 1..32 bytes
     parameter [255:0] PREFIX     = 256'h00000001
 ) (
-    input  wire       clk,              // encoder CLK
+    input  wire       clk,              // encoder CLK2 (tobytes' clock)
     input  wire       rst,
     input  wire       newslice,         // encoder NEWSLICE (held >= 2 CLK cycles)
     input  wire [7:0] enc_byte,
     input  wire       enc_strobe,
-    input  wire       enc_done,         // tobytes_DONE (one CLK cycle)
+    input  wire       enc_done,         // tobytes_DONE (one cycle)
     output reg  [8:0] f_din = 9'd0,     // {end, byte}
     output reg        f_wr = 1'b0,
     input  wire       f_full,

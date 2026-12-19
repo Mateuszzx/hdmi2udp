@@ -54,6 +54,7 @@ module tb_framebuf;
         .rclk(clk), .rrst(rst),
         .done_buf(done_buf), .done_toggle(done_toggle), .rd_buf(rd_buf),
         .q_addr(q_addr), .q_valid(q_valid), .r_data(r_data), .r_valid(r_valid), .r_pop(r_pop),
+        .rw_data(152'd0), .rw_valid(1'b0), .rw_full(),
         .ui_clk(ui_clk), .ui_rst(ui_rst), .calib_done(calib),
         .app_addr(app_addr), .app_cmd(app_cmd), .app_en(app_en),
         .app_wdf_data(app_wdf_data), .app_wdf_wren(app_wdf_wren), .app_wdf_end(app_wdf_end),

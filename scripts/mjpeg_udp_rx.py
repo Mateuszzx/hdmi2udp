@@ -32,7 +32,7 @@ Stats line:
   dropped  packets lost in this PC's socket buffer (receiver too slow)
 --save writes every complete frame.
 """
-import argparse, os, socket, struct, sys, threading, time
+import argparse, os, queue, socket, struct, sys, threading, time
 
 SOI, EOI = b"\xff\xd8", b"\xff\xd9"
 H264_MAGIC = b"H4"
@@ -91,6 +91,7 @@ class H264Deframer:
     def __init__(self):
         self.pending = {}            # frame number -> {slice: {chunk: payload}, "last": {slice: n}}
         self.frames = self.bad = 0
+        self.au_frame = None         # frame number of the access unit feed() returned last
 
     def gap(self):
         """Packets were lost: incomplete pictures simply never complete."""
@@ -116,6 +117,7 @@ class H264Deframer:
                 self.bad += 1
             return []
         au = b"".join(p[s][i] for s in (0, 1) for i in range(p["last"][s] + 1))
+        self.au_frame = fn
         del self.pending[fn]
         for f in [f for f in self.pending if self.older(f, fn)]:
             del self.pending[f]
@@ -173,16 +175,71 @@ class Decoder:
         return self.cv2.imdecode(self.np.frombuffer(frame, self.np.uint8), flag)
 
 
+def nal_types(au, limit=64):
+    """NAL unit types near the start of an Annex-B access unit (SPS, PPS, first slice)."""
+    out, i = [], au.find(b"\0\0\1", 0, limit)
+    while 0 <= i and i + 3 < len(au):
+        out.append(au[i + 3] & 0x1F)
+        i = au.find(b"\0\0\1", i + 3, limit)
+    return out
+
+
+def is_idr(au):
+    return 5 in nal_types(au)
+
+
+class H264Player:
+    """Decodes every H.264 access unit in order: a P picture needs all the pictures
+    before it, back to the last IDR. Starts at the first IDR; after a lost picture
+    (gap in the frame numbers) or one that does not decode, waits for the next IDR
+    (the FPGA sends one every H264_GOP pictures, 1 s by default)."""
+    def __init__(self):
+        import av
+        self.av = av
+        self.ctx = av.CodecContext.create("h264", "r")
+        self.ctx.thread_type = "SLICE"          # the two slices in parallel, no frame delay
+        self.need_idr, self.last = True, None
+        self.waiting = self.bad = 0             # pictures dropped while waiting / undecodable
+
+    def push(self, frame_no, au):
+        """BGR picture of this access unit, or None (waiting for an IDR, or broken)."""
+        if self.last is not None and frame_no != (self.last + 1) & 0xFFFF:
+            self.need_idr = True                # pictures went missing
+        self.last = frame_no
+        if self.need_idr and not is_idr(au):
+            self.waiting += 1
+            return None
+        try:
+            pics = self.ctx.decode(self.av.Packet(au))
+        except self.av.error.FFmpegError:
+            pics = []
+        if not pics:
+            self.bad += 1
+            self.need_idr = True
+            return None
+        self.need_idr = False
+        return pics[-1].to_ndarray(format="bgr24")
+
+
 class LiveReceiver(threading.Thread):
     """Empties the socket, cuts frames; keeps only the newest frame.
 
+    JPEG frames are passed on as they are. H.264 access units are decoded, every one in
+    order (H264Player), in a second thread so this one keeps emptying the socket (a
+    decode must never make the kernel drop packets: a lost P picture means waiting
+    for the next IDR), and the newest decoded picture (BGR array) is passed on;
+    with decode_h264=False the access units themselves are (only right for I pictures).
     stats: dict with the last second's figures (printed too unless quiet).
     """
     SO_RXQ_OVFL = 40                 # Linux: report the socket's drop counter
 
-    def __init__(self, sock, save=None, quiet=False):
+    def __init__(self, sock, save=None, quiet=False, decode_h264=True):
         super().__init__(daemon=True)
         self.sock, self.save, self.quiet = sock, save, quiet
+        self.decode_h264 = decode_h264
+        self.player = None                    # H264Player, made at the first access unit
+        self.aus = queue.Queue()              # (frame number, access unit) for the decoder
+        self.decoder = None
         sock.settimeout(0.5)
         self.stopping = False
         self.stats = None
@@ -204,6 +261,23 @@ class LiveReceiver(threading.Thread):
         """End the thread and free the port."""
         self.stopping = True
         self.join()
+
+    def publish(self, f):
+        with self.cond:
+            self.latest, self.seq = f, self.seq + 1
+            self.cond.notify_all()
+
+    def decode_loop(self):
+        """Decoder thread: every H.264 access unit, in order."""
+        self.player = H264Player()
+        while not self.stopping:
+            try:
+                fn, au = self.aus.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            img = self.player.push(fn, au)
+            if img is not None:
+                self.publish(img)
 
     def recv(self):
         """(payload, total packets the kernel dropped before this one or None)"""
@@ -233,19 +307,31 @@ class LiveReceiver(threading.Thread):
                 if self.save:
                     with open(os.path.join(self.save, f"rx_{df.frames:05d}{frame_ext(f)}"), "wb") as out:
                         out.write(f)
-                with self.cond:
-                    self.latest, self.seq = f, self.seq + 1
-                    self.cond.notify_all()
+                if self.decode_h264 and f.startswith(ANNEXB):
+                    if self.decoder is None:
+                        self.decoder = threading.Thread(target=self.decode_loop, daemon=True)
+                        self.decoder.start()
+                    self.aus.put((df.h264.au_frame, f))
+                    continue
+                self.publish(f)
             dt = time.monotonic() - t0
             if dt >= 1.0:
                 shown = self.shown
                 st = self.stats = dict(
                     fps=(df.frames - last_frames) / dt, pkt_s=pk / dt, mbit_s=nbytes * 8 / dt / 1e6,
-                    frames=df.frames, broken=df.bad + self.undecodable, dropped=dropped)
+                    frames=df.frames, dropped=dropped,
+                    broken=df.bad + self.undecodable + (self.player.bad if self.player else 0),
+                    waiting_idr=self.player.waiting if self.player else 0,
+                    incomplete=df.bad, undecodable=self.undecodable + (self.player.bad if self.player else 0),
+                    decode_backlog=self.aus.qsize())
                 if not self.quiet and pk:
                     print(f"{st['fps']:5.1f} fps  shown {(shown - last_shown) / dt:5.1f}  "
                           f"{st['pkt_s']:7.0f} pkt/s  {st['mbit_s']:6.2f} Mbit/s  frames {st['frames']}  "
-                          f"broken {st['broken']}  dropped {dropped}", flush=True)
+                          f"broken {st['broken']} (incomplete {st['incomplete']}, undecodable {st['undecodable']})  "
+                          f"dropped {dropped}"
+                          + (f"  skipped until IDR {st['waiting_idr']}" if st['waiting_idr'] else "")
+                          + (f"  decode backlog {st['decode_backlog']}" if st['decode_backlog'] > 2 else ""),
+                          flush=True)
                 t0, pk, nbytes = time.monotonic(), 0, 0
                 last_frames, last_shown = df.frames, shown
         self.sock.close()
@@ -445,7 +531,7 @@ def main():
                 continue
             seen, f = rx.newest(seen, 0.02)
             if f is not None:
-                img = win.decode(dec, f)
+                img = f if isinstance(f, np.ndarray) else win.decode(dec, f)   # H.264: decoded
                 if img is None:
                     rx.undecodable += 1
                 else:

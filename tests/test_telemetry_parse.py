@@ -15,8 +15,12 @@ def test_frame_buffer_mode():
     t = telemetry.parse(record(1 | 3 << 1, 1200, 0, 0x5A_04AF))
     assert t["ddr_calibrated"] and t["ddr_phase"] == "framebuffer"
     assert (t["fb_frames_written"], t["fb_frames_read"], t["fb_words_lost"]) == (1200, 0x04AF, 0)
+    assert t["fb_frames_p"] == 0x5A                  # H.264: P pictures in the high half
     assert t["ddr_passes"] is None and t["ddr_mb_s"] is None
-    assert "frame buffer: 1200 frames written, 1199 read, 0 words lost" in telemetry.ddr_summary(t)
+    assert ("frame buffer: 1200 frames written, 1199 read (90 of them P pictures), 0 words lost"
+            in telemetry.ddr_summary(t))
+    t = telemetry.parse(record(1 | 3 << 1, 1200, 0, 0x04AF))      # MJPEG: no P count shown
+    assert "1199 read, 0 words lost" in telemetry.ddr_summary(t)
 
 
 def test_memory_test_mode():

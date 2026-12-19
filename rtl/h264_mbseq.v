@@ -4,10 +4,14 @@
 // from DDR3. Runs on the encoder's CLK2.
 //
 // Block = 2 macroblocks side by side (32x16 luma, 2 x 16x8 chroma), 48 words
-// of 16 bytes, at buffer address slot*64 + w (slot = block number % 4):
+// of 16 bytes, at buffer address slot*128 + w (slot = block number % 4):
 //   w  0..31  luma: line w/2 of macroblock w%2 (16 pixels, pixel k = byte k)
 //   w 32..39  Cb line w-32 (16 values = both macroblocks, 8 each)
 //   w 40..47  Cr line w-40
+//   w 48..95  P slices only: the same for the reference picture (same place:
+//             zero motion), sent on y_ref / c_ref together with each word.
+//             Kept in a second RAM at slot*64 + w-48, so one read gives a
+//             word and its reference word (no extra fetch time in P slices).
 //
 // The order of operations copies hardh264's own testbench (h264topsim): in a
 // loop, a luma burst if intra4x4 is ready (8 words of 4 pixels = 2 lines of
@@ -30,10 +34,12 @@ module h264_mbseq #(
     input  wire         rst,
     input  wire         start,             // begin a slice of `rows` macroblock rows
     input  wire [7:0]   rows,
+    input  wire         pslice_in,         // with start: P slice
+    output reg          pslice = 1'b0,
     output reg          busy = 1'b0,
     // buffer fill (h264_feed)
     input  wire         b_we,
-    input  wire [7:0]   b_waddr,
+    input  wire [8:0]   b_waddr,
     input  wire [127:0] b_wdata,
     input  wire [11:0]  arrived,           // blocks in the buffer so far (this slice)
     output reg  [11:0]  luma_done = 0,     // blocks finished by luma / chroma
@@ -42,22 +48,29 @@ module h264_mbseq #(
     output reg          newslice = 1'b0,
     output reg          newline = 1'b0,
     output reg  [31:0]  y_data = 32'd0,
+    output reg  [31:0]  y_ref = 32'd0,
     output reg          y_strobe = 1'b0,
     input  wire         y_ready,
     output reg  [31:0]  c_data = 32'd0,
+    output reg  [31:0]  c_ref = 32'd0,
     output reg          c_strobe = 1'b0,
     input  wire         c_ready,
     input  wire         xdone,             // xbuffer_DONE
     output reg          align = 1'b0,
     input  wire         tdone              // tobytes_DONE (CLK pulse = 2 CLK2 cycles)
 );
-    // ---------------- block buffer (4 slots x 64 words)
-    reg [127:0] mem [0:255];
+    // ---------------- block buffer: 4 slots x 64 words, input and reference
+    reg [127:0] mem  [0:255];
+    reg [127:0] memr [0:255];
     reg [7:0]   raddr = 8'd0;
-    reg [127:0] rdata = 128'd0;
+    reg [127:0] rdata = 128'd0, rdatar = 128'd0;
+    wire        bref = b_waddr[6:0] >= 7'd48;
+    wire [5:0]  bw   = bref ? b_waddr[5:0] - 6'd48 : b_waddr[5:0];
     always @(posedge clk) begin
-        if (b_we) mem[b_waddr] <= b_wdata;
-        rdata <= mem[raddr];
+        if (b_we && !bref) mem[{b_waddr[8:7], bw}]  <= b_wdata;
+        if (b_we &&  bref) memr[{b_waddr[8:7], bw}] <= b_wdata;
+        rdata  <= mem[raddr];
+        rdatar <= memr[raddr];
     end
 
     // ---------------- position
@@ -74,13 +87,17 @@ module h264_mbseq #(
     reg  [19:0] nmbs = 0;                  // macroblocks in the slice
     reg         c_fin = 1'b0;
 
-    // ---------------- word fetch: N words -> w0..w3, then 8 strobes
-    reg [127:0] w0 = 0, w1 = 0, w2 = 0, w3 = 0;
+    // ---------------- word fetch: fn words -> wv[0..3], their reference words
+    // -> wv[4..7]; then 8 strobes
+    reg [127:0] wv [0:7];
     reg [2:0]   fk = 0, fn = 0;
     reg [2:0]   sk = 0;
     reg         chroma = 1'b0;
     reg [7:0]   fbase = 0;                 // first word address
     reg [2:0]   fstep = 0;                 // address step between the words
+    wire [2:0]  fj = fk - 3'd2;            // word arriving now
+    integer     wi;
+    initial for (wi = 0; wi < 8; wi = wi + 1) wv[wi] = 128'd0;
 
     localparam [3:0] S_IDLE = 4'd0, S_INIT = 4'd1, S_L = 4'd2, S_C = 4'd3, S_GAP = 4'd4,
                      S_FETCH = 4'd5, S_STROBE = 4'd6, S_WX = 4'd7,
@@ -89,8 +106,10 @@ module h264_mbseq #(
     reg [8:0]  cnt = 0;
     reg        tseen = 1'b0;
 
-    wire [127:0] ws = sk[2] ? w1 : w0;                              // luma word
-    wire [127:0] wc = sk[2] ? (sk[1] ? w3 : w2) : (sk[1] ? w1 : w0); // chroma row
+    wire [127:0] ws  = wv[{2'd0, sk[2]}];                  // luma word
+    wire [127:0] wsr = wv[{2'd2, sk[2]}];                  // ... its reference
+    wire [127:0] wc  = wv[{1'b0, sk[2:1]}];                // chroma row
+    wire [127:0] wcr = wv[{1'b1, sk[2:1]}];
 
     always @(posedge clk) begin
         y_strobe <= 1'b0;
@@ -101,6 +120,7 @@ module h264_mbseq #(
         end else case (st)
             S_IDLE: if (start) begin
                 busy <= 1'b1;
+                pslice <= pslice_in;
                 newslice <= 1'b1; newline <= 1'b1;
                 lrow <= 0; lmb <= 0; lb <= 0; lm <= 1'b0; lblk <= 0; l_fin <= 1'b0;
                 cbst <= 0; cm <= 1'b0; cblk <= 0; cmbs <= 0; c_fin <= 1'b0;
@@ -134,13 +154,10 @@ module h264_mbseq #(
             S_GAP: st <= (l_fin && c_fin) ? S_E0 : S_L;
             S_FETCH: begin
                 raddr <= fbase + fk * fstep;
-                case (fk)
-                    3'd2: w0 <= rdata;
-                    3'd3: w1 <= rdata;
-                    3'd4: w2 <= rdata;
-                    3'd5: w3 <= rdata;
-                    default: ;
-                endcase
+                if (fk >= 3'd2) begin
+                    wv[{1'b0, fj[1:0]}] <= rdata;
+                    wv[{1'b1, fj[1:0]}] <= rdatar;
+                end
                 fk <= fk + 1'b1;
                 if (fk == fn + 1) begin
                     sk <= 0;
@@ -151,11 +168,13 @@ module h264_mbseq #(
                 if (!chroma) begin
                     y_strobe <= 1'b1;
                     y_data   <= ws[{sk[1:0], 5'd0} +: 32];
+                    y_ref    <= wsr[{sk[1:0], 5'd0} +: 32];
                     newslice <= 1'b0;
                     newline  <= 1'b0;
                 end else begin
                     c_strobe <= 1'b1;
                     c_data   <= wc[{cm, sk[0], 5'd0} +: 32];
+                    c_ref    <= wcr[{cm, sk[0], 5'd0} +: 32];
                 end
                 sk <= sk + 1'b1;
                 if (sk == 3'd7) begin
